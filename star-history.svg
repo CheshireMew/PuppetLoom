@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="650" viewBox="0 0 1000 650" role="img" aria-labelledby="title description">
   <title id="title">Star history for CheshireMew/PuppetLoom</title>
-  <desc id="description">Cumulative GitHub stars through 2026-11-17. Total: 261.</desc>
+  <desc id="description">Cumulative GitHub stars through 2026-11-26. Total: 262.</desc>
   <rect width="100%" height="100%" rx="12" fill="#ffffff"/>
   <g data-style="hand-drawn" font-family="Comic Sans MS,Segoe Print,Bradley Hand,cursive" fill="#111111">
     <text x="500.0" y="58" text-anchor="middle" font-size="34" font-weight="700">Star History</text>
@@ -21,17 +21,17 @@
     <text x="91" y="105.00" text-anchor="end" dominant-baseline="middle" font-size="17">500</text>
     <path d="M 105.00 557 L 106.00 567" fill="none" stroke="#111111" stroke-width="2.5" stroke-linecap="round"/>
     <text x="105.00" y="594" text-anchor="start" font-size="17">2026-08</text>
-    <path d="M 276.00 557 L 277.00 567" fill="none" stroke="#111111" stroke-width="2.5" stroke-linecap="round"/>
-    <text x="276.00" y="594" text-anchor="middle" font-size="17">2026-09</text>
-    <path d="M 447.00 557 L 448.00 567" fill="none" stroke="#111111" stroke-width="2.5" stroke-linecap="round"/>
-    <text x="447.00" y="594" text-anchor="middle" font-size="17">2026-09</text>
-    <path d="M 618.00 557 L 619.00 567" fill="none" stroke="#111111" stroke-width="2.5" stroke-linecap="round"/>
-    <text x="618.00" y="594" text-anchor="middle" font-size="17">2026-10</text>
-    <path d="M 789.00 557 L 790.00 567" fill="none" stroke="#111111" stroke-width="2.5" stroke-linecap="round"/>
-    <text x="789.00" y="594" text-anchor="middle" font-size="17">2026-10</text>
+    <path d="M 277.64 557 L 278.64 567" fill="none" stroke="#111111" stroke-width="2.5" stroke-linecap="round"/>
+    <text x="277.64" y="594" text-anchor="middle" font-size="17">2026-09</text>
+    <path d="M 450.29 557 L 451.29 567" fill="none" stroke="#111111" stroke-width="2.5" stroke-linecap="round"/>
+    <text x="450.29" y="594" text-anchor="middle" font-size="17">2026-09</text>
+    <path d="M 614.71 557 L 615.71 567" fill="none" stroke="#111111" stroke-width="2.5" stroke-linecap="round"/>
+    <text x="614.71" y="594" text-anchor="middle" font-size="17">2026-10</text>
+    <path d="M 787.36 557 L 788.36 567" fill="none" stroke="#111111" stroke-width="2.5" stroke-linecap="round"/>
+    <text x="787.36" y="594" text-anchor="middle" font-size="17">2026-11</text>
     <path d="M 960.00 557 L 961.00 567" fill="none" stroke="#111111" stroke-width="2.5" stroke-linecap="round"/>
     <text x="960.00" y="594" text-anchor="end" font-size="17">2026-11</text>
-    <path data-role="star-line" d="M 105.00 560.00 L 168.00 559.09 L 204.00 558.18 L 222.00 556.36 L 231.00 555.45 L 240.00 554.54 L 330.00 459.90 L 339.00 367.08 L 348.00 357.07 L 357.00 356.16 L 366.00 353.43 L 393.00 352.52 L 411.00 351.61 L 420.00 349.79 L 429.00 348.88 L 438.00 347.97 L 492.00 346.15 L 519.00 345.24 L 528.00 344.33 L 555.00 343.42 L 564.00 342.51 L 573.00 341.60 L 582.00 340.69 L 681.00 339.78 L 699.00 337.96 L 717.00 336.14 L 726.00 334.32 L 735.00 333.41 L 744.00 332.50 L 771.00 331.59 L 789.00 329.77 L 807.00 327.04 L 852.00 326.13 L 879.00 325.22 L 897.00 323.40 L 960.00 322.49" fill="none" stroke="#f2380f" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+    <path data-role="star-line" d="M 105.00 560.00 L 162.55 559.09 L 195.43 558.18 L 211.88 556.36 L 220.10 555.45 L 228.32 554.54 L 310.53 459.90 L 318.75 367.08 L 326.97 357.07 L 335.19 356.16 L 343.41 353.43 L 368.08 352.52 L 384.52 351.61 L 392.74 349.79 L 400.96 348.88 L 409.18 347.97 L 458.51 346.15 L 483.17 345.24 L 491.39 344.33 L 516.06 343.42 L 524.28 342.51 L 532.50 341.60 L 540.72 340.69 L 631.15 339.78 L 647.60 337.96 L 664.04 336.14 L 672.26 334.32 L 680.48 333.41 L 688.70 332.50 L 713.37 331.59 L 729.81 329.77 L 746.25 327.04 L 787.36 326.13 L 812.02 325.22 L 828.46 323.40 L 886.01 322.49 L 960.00 321.58" fill="none" stroke="#f2380f" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
     <g data-role="signature" transform="translate(786 608)">
       <path d="M 12 0 L 15 9 L 25 6 L 18 14 L 26 21 L 16 18 L 12 28 L 9 18 L 0 22 L 7 14 L 0 7 L 9 10 Z" fill="none" stroke="#00a83f" stroke-width="2.5" stroke-linejoin="round"/>
       <text x="34" y="18" fill="#59636e" font-size="15">project-steward</text>
