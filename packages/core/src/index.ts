@@ -36,6 +36,8 @@ export * from "./project.js";
 export * from "./primary-part-agent.js";
 export * from "./project-format.js";
 export * from "./project-health.js";
+export * from "./project-acceptance.js";
+export * from "./motion-diagnostics.js";
 export * from "./production-config.js";
 export * from "./psd.js";
 export * from "./psd-repair.js";

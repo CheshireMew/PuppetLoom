@@ -9,6 +9,7 @@ import { commitModelAgentProposal, type ModelAgentCheck, type ModelAgentPart, ty
 import { authoredOpacityFor } from "./render-contract.js";
 import { loadCalibration, loadCalibrationDraft, loadProject, saveCalibrationPatch, clearCalibrationDraft } from "./project.js";
 import { safetyPoseState, validatePose, validateProjectPoses } from "./safety.js";
+import { measureMotionDiagnostics } from "./motion-diagnostics.js";
 import { resolve } from "node:path";
 import type {
   AssetRequest,
@@ -425,12 +426,19 @@ function checksFor(part: PrimaryModelAgentPart, before: PuppetLoomProject, propo
     const irises = layers.filter((layer) => layer.role === "iris");
     const left = stateMovement(proposed, irises, { ...neutralMotionState, gazeX: -1 });
     const right = stateMovement(proposed, irises, { ...neutralMotionState, gazeX: 1 });
+    const gaze = measureMotionDiagnostics(proposed).gaze;
+    const individualResponse = gaze.eyes.length >= 2 && gaze.pairs.length > 0 && gaze.eyes.every(eye =>
+      eye.samples.filter(sample => sample.pose !== "neutral").every(sample => {
+        const horizontal = sample.pose === "left" || sample.pose === "right";
+        const enabled = horizontal ? proposed.runtime.envelope.gazeX > 0 : proposed.runtime.envelope.gazeY > 0;
+        return !enabled || Math.abs(horizontal ? sample.displacement.x : sample.displacement.y) > 1e-6;
+      }));
     const geometry = layers.filter((layer) => ["eyeWhite", "iris", "eyelash"].includes(layer.role)).every((layer) => layer.blinkMode === "geometry");
     const openVisible = layers.filter((layer) => ["eyeWhite", "iris", "eyelash"].includes(layer.role)).every((layer) => authoredOpacityFor(proposed, layer, { ...neutralMotionState, blink: 0 }) > 0 && (geometry || authoredOpacityFor(proposed, layer, { ...neutralMotionState, blink: 1 }) === 0));
     const closed = layers.filter((layer) => layer.role === "eyeClosed");
     const closedVisible = closed.length >= 2 && closed.every((layer) => authoredOpacityFor(proposed, layer, { ...neutralMotionState, blink: 0 }) === 0 && authoredOpacityFor(proposed, layer, { ...neutralMotionState, blink: 1 }) > 0);
     checks.push({ id: "eye-assets", label: geometry ? "原眼部素材用于几何闭合" : "左右闭眼素材完整", passed: assets.length === 0 && proposed.runtime.features.blink, details: { missingAssetCount: assets.length, closedEyeLayerCount: closed.length } });
-    checks.push({ id: "gaze", label: "双眼视线可跟随且范围克制", passed: irises.length >= 2 && left >= 0.0008 && right >= 0.0008 && Math.max(left, right) <= 0.012, details: { irisCount: irises.length, leftMovement: rounded(left, 8), rightMovement: rounded(right, 8) } });
+    checks.push({ id: "gaze", label: "左右眼分别响应横纵视线且范围克制", passed: individualResponse && left >= 0.0008 && right >= 0.0008 && Math.max(left, right) <= 0.012, details: { irisCount: irises.length, leftMovement: rounded(left, 8), rightMovement: rounded(right, 8), individualResponse } });
     const closureGeometry = layers.filter((layer) => layer.role === "eyelash");
     const geometryReady = closureGeometry.length >= 2 && stateMovement(proposed, closureGeometry, { ...neutralMotionState, blink: 1 }) > 0.0001
       && irises.every((layer) => layers.some((white) => white.id === layer.clipLayerId && white.role === "eyeWhite" && white.side === layer.side));
@@ -464,8 +472,7 @@ function checksFor(part: PrimaryModelAgentPart, before: PuppetLoomProject, propo
 }
 
 function measurementsFor(part: PrimaryModelAgentPart, project: PuppetLoomProject, layers: LayerBinding[]): PrimaryPartMeasurement[] {
-  if (part !== "headFace") return [];
-  return [{
+  const measurements: PrimaryPartMeasurement[] = part === "headFace" ? [{
     id: "head-shape", label: "当前头部变化测量；由外部 Agent 对照原画判断，不规定统一脸型比例",
     values: {
       ...headPoseGeometry(project),
@@ -473,7 +480,34 @@ function measurementsFor(part: PrimaryModelAgentPart, project: PuppetLoomProject
       yawDegrees: (project.runtime.poseField?.maxYawRadians ?? 0) * 180 / Math.PI,
       maximumMovement: Math.max(stateMovement(project, layers, safetyPoseState(-1, 0, 0)), stateMovement(project, layers, safetyPoseState(1, 0, 0)))
     }
-  }];
+  }] : [];
+  const diagnostics = measureMotionDiagnostics(project);
+  if (part === "headFace" || part === "eyes") {
+    for (const eye of diagnostics.gaze.eyes) for (const sample of eye.samples) measurements.push({
+      id: `gaze:${eye.layerId}:${sample.pose}`, label: `${eye.layerId} · ${sample.pose} · 画布像素`,
+      values: { x: sample.displacement.x, y: sample.displacement.y, distance: sample.displacement.distance,
+        layerToVisibleX: eye.layerToVisibleRatio.x, layerToVisibleY: eye.layerToVisibleRatio.y,
+        maskAvailable: eye.maskLayerId !== null, ...(sample.maskCenterMargins ? {
+          maskLeft: sample.maskCenterMargins.left, maskRight: sample.maskCenterMargins.right,
+          maskTop: sample.maskCenterMargins.top, maskBottom: sample.maskCenterMargins.bottom
+        } : {}) }
+    });
+    for (const pair of diagnostics.gaze.pairs) for (const sample of pair.samples) measurements.push({
+      id: `gaze-pair:${pair.leftLayerId}:${pair.rightLayerId}:${sample.pose}`, label: `左右眼位移差 · ${sample.pose} · 画布像素`, values: { ...sample.difference }
+    });
+  }
+  if (part !== "eyes") for (const sample of diagnostics.connections.samples) {
+    measurements.push({ id: `head-neck:${sample.pose}`, label: `头部与颈根 · ${sample.pose} · 画布像素`,
+      values: { headAvailable: sample.head !== null, neckAvailable: sample.neckRoot !== null,
+        ...(sample.head ? { headX: sample.head.x, headY: sample.head.y, headDistance: sample.head.distance } : {}),
+        ...(sample.neckRoot ? { neckRootX: sample.neckRoot.x, neckRootY: sample.neckRoot.y, neckRootDistance: sample.neckRoot.distance } : {}) } });
+    for (const mouth of sample.mouths) measurements.push({ id: `mouth-face:${mouth.layerId}:${sample.pose}`, label: `${mouth.layerId} 相对脸部 · ${sample.pose} · 画布像素`,
+      values: { x: mouth.movement.x, y: mouth.movement.y, faceAvailable: mouth.relativeToFace !== null,
+        mouthAnchorAvailable: mouth.offsetFromMouthAnchor !== null,
+        ...(mouth.offsetFromMouthAnchor ? { anchorOffsetX: mouth.offsetFromMouthAnchor.x, anchorOffsetY: mouth.offsetFromMouthAnchor.y } : {}),
+        ...(mouth.relativeToFace ? { relativeX: mouth.relativeToFace.x, relativeY: mouth.relativeToFace.y, relativeDistance: mouth.relativeToFace.distance } : {}) } });
+  }
+  return measurements;
 }
 
 /** Builds one primary-body/expression proposal without file-system side effects. */

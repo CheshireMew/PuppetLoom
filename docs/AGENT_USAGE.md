@@ -4,6 +4,8 @@
 
 制作执行与视觉结论分开：`agent apply` 执行成功时 `ok` 为 true，`status` 为 `awaiting-visual-review`，`visualReview` 为 `unreviewed`；自动检查不能宣布角色制作完成。分部报告另有 `executionStatus: succeeded`。外部 Agent 检查准确 revision 的造型与连续动作；用户接受后通过已有 `evidence --session <id> --status accepted` 记录，历史执行报告不自动改写。头脸 `measurements` 仅报告当前比例与变化，不要求不同角色满足统一近远眼或下半脸伸缩比例。
 
+`doctor --project <dir> --json` 还提供只读 `motionDiagnostics`：逐眼横纵位移、左右差值、透明留白与遮罩边界，以及头部、颈根和嘴部相对脸的像素漂移。制作计划的 `measurements` 同步列出对应部位数据。当前 revision 的交付判断读取 `acceptance.structure`、`acceptance.performance`、`acceptance.visual` 三项；`valid` 保持原有结构验证含义，不能独立当作外观与性能已通过。性能登记和状态说明见[制作中心与批量生产](PRODUCTION_WORKFLOW.md#当前版本的诊断与验收)。
+
 Codex 一类外部 Agent 通过 CLI 完成从 PSD 到可运行角色的工作，并用同一修订与证据接口和用户协作。软件负责格式、结构化规格验证、确定性制作、渲染、安全收敛和历史；外部 Agent 负责理解自然语言、选择整模或分部范围、观察实际证据、判断是否继续调整，以及把“当前角色校准”和“通用算法缺陷”分开。桌面应用只负责创建、查看、播放和人工兜底，不内嵌 Agent 对话或编排。
 
 下面用 `$cli = "E:\Code\PuppetLoom\apps\cli\dist\index.js"` 表示入口。

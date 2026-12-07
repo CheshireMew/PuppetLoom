@@ -273,6 +273,20 @@ describe("CLI contract", () => {
     expect(JSON.parse(result.stdout)).toMatchObject({ valid: true, rigLevel: "semantic" });
   });
 
+  it("exposes per-eye diagnostics and separate current-revision acceptance through doctor and library", async () => {
+    const result = await cli(["doctor", "--project", cliProject, "--json"]);
+    expect(result.code).toBe(0);
+    const health = JSON.parse(result.stdout);
+    expect(health.acceptance).toMatchObject({ revision: 0, ready: false, structure: { status: "passed" }, performance: { status: "unmeasured" }, visual: { status: "unreviewed" } });
+    expect(health.motionDiagnostics.gaze.eyes).toHaveLength(2);
+    expect(health.motionDiagnostics.gaze.eyes[0].samples.map((sample: { pose: string }) => sample.pose)).toEqual(["neutral", "left", "right", "up", "down"]);
+    const output = artifactPath(`cli-library-acceptance-${process.pid}`);
+    const library = await cli(["library", "scan", "--root", cliProject, "--depth", "0", "--output", output, "--json"]);
+    expect(library.code).toBe(0);
+    expect(JSON.parse(library.stdout).projects[0].acceptance).toEqual(health.acceptance);
+    expect(await readFile(resolve(output, "project-library.md"), "utf8")).toContain("| 结构 | 性能 | 外观 |");
+  });
+
   it("keeps verify JSON diagnostics and exit codes compatible under a Korean locale", async () => {
     const project = JSON.parse(await readFile(resolve(cliProject, "puppetloom.json"), "utf8")) as {
       layers: Array<{ texture: string }>;

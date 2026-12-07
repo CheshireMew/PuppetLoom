@@ -2,14 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { _electron as electron } from "playwright";
-import { loadCalibration, loadProjectRevision } from "@puppetloom/core";
+import { loadCalibration, loadProjectRevision, projectFingerprint, saveProjectPerformanceReport, PERFORMANCE_THRESHOLDS } from "@puppetloom/core";
 
-export const PERFORMANCE_THRESHOLDS = Object.freeze({
-  medianFps: 59,
-  p95FrameMs: 20,
-  p99FrameMs: 26,
-  activeLongFrameAllowance: 1
-});
+export { PERFORMANCE_THRESHOLDS };
 
 function percentile(sorted, ratio) {
   if (sorted.length === 0) return 0;
@@ -126,6 +121,7 @@ export async function measureProjectPerformance({
     });
     await viewer.waitForTimeout(1000);
     const source = await viewer.evaluate(() => window.puppetloom.viewerProject());
+    if (projectFingerprint(source.project) !== projectFingerprint(projectSnapshot)) throw new Error("角色窗口加载的项目与待测 revision 内容不一致，请重新测量。" );
     const webgl = await viewer.evaluate(() => {
       const context = document.querySelector("canvas")?.getContext("webgl2");
       if (!context) return { webgl2: false };
@@ -177,12 +173,15 @@ export async function measureProjectPerformance({
           : Object.values(checks).every(Boolean)
             ? "none-detected"
             : "active-rendering";
-    return {
+    const report = {
       ok: true,
+      kind: "puppetloom-render-performance",
+      version: 1,
       valid: Object.values(checks).every(Boolean),
       measuredAt: new Date().toISOString(),
       project,
       revision: effectiveRevision,
+      projectFingerprint: projectFingerprint(projectSnapshot),
       sourceLabel: source.sourceLabel,
       thresholds: PERFORMANCE_THRESHOLDS,
       checks,
@@ -202,6 +201,8 @@ export async function measureProjectPerformance({
       paused,
       renderCpu
     };
+    const projectReport = await saveProjectPerformanceReport(project, report);
+    return { ...report, projectReport };
   } finally {
     await electronApp.close();
   }

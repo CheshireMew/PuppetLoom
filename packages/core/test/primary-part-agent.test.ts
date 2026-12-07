@@ -133,6 +133,17 @@ describe("primary model Agent", () => {
     expect(proposal.overrides.runtime?.envelope).toMatchObject({ gazeX: 0.064, gazeY: 0.04 });
   });
 
+  it("cannot let one moving iris hide an unresponsive eye and reports both axes", () => {
+    const value = project();
+    const iris = value.layers.find(layer => layer.id === "iris-left")!;
+    iris.mesh.influences!.gaze = iris.mesh.points.map(() => 0);
+    const proposal = createPrimaryPartAgentProposal(value, { part: "eyes", instruction: "检查眼神" });
+    expect(proposal.checks.find(check => check.id === "gaze")).toMatchObject({ passed: false, details: { individualResponse: false } });
+    expect(proposal.measurements.map(measurement => measurement.id)).toEqual(expect.arrayContaining([
+      "gaze:iris-left:up", "gaze:iris-right:down", "gaze-pair:iris-left:iris-right:right"
+    ]));
+  });
+
   it("carries head contour, depth and occlusion decisions into runtime calibration", () => {
     const value = project();
     value.runtime.poseField = { kind: "ellipsoid-v1", center: { x: 0.5, y: 0.3 }, radiusX: 0.2, radiusY: 0.22, maxYawRadians: 0.2, maxPitchRadians: 0.2, perspective: 0.12 };

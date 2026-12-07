@@ -4,6 +4,10 @@ import { join, resolve } from "node:path";
 import { isModelBehaviorAvailable, isModelExpressionAvailable } from "./runtime-capabilities.js";
 import { listCalibrationSessions, loadCalibration, loadCalibrationDraft, loadProject } from "./project.js";
 import type { PuppetLoomProject } from "./types.js";
+import type { Rect } from "./types.js";
+import { inspectLayerAlphaTopology } from "./topology.js";
+import { measureMotionDiagnostics, type MotionDiagnostics } from "./motion-diagnostics.js";
+import { inspectProjectAcceptance, type ProjectAcceptance } from "./project-acceptance.js";
 import { verifyProject } from "./verify.js";
 
 export type ProjectHealthSeverity = "error" | "warning" | "info";
@@ -45,6 +49,8 @@ export interface ProjectHealthReport {
   revision: number;
   valid: boolean;
   score: number;
+  acceptance: ProjectAcceptance;
+  motionDiagnostics: MotionDiagnostics;
   capabilities: ProjectCapabilitySummary;
   evidence: { total: number; accepted: number; rejected: number; unreviewed: number };
   draft: { present: boolean; updatedAt?: string; label?: string };
@@ -120,13 +126,13 @@ function healthScore(issues: ProjectHealthIssue[]): number {
   return Math.max(0, 100 - deduction);
 }
 
-function actionsFor(issues: ProjectHealthIssue[], pendingEvidence: number, draftPresent: boolean): string[] {
+function actionsFor(issues: ProjectHealthIssue[], pendingEvidence: number, draftPresent: boolean, ready: boolean): string[] {
   const actions: string[] = [];
   if (issues.some((issue) => issue.severity === "error")) actions.push("先处理文件、历史或姿态错误，再继续制作。" );
   if (pendingEvidence > 0) actions.push(`目视检查并确认或拒绝 ${pendingEvidence} 条待验收 revision 证据。`);
   if (draftPresent) actions.push("项目存在未提交草稿：保存为 revision，或明确放弃草稿。" );
   for (const issue of issues) if (issue.suggestion && !actions.includes(issue.suggestion)) actions.push(issue.suggestion);
-  if (actions.length === 0) actions.push("项目文件、历史、证据和运行能力均已就绪。" );
+  if (actions.length === 0) actions.push(ready ? "当前 revision 的结构、性能和外观确认均已通过。" : "项目结构检查通过；交付前仍需核对当前 revision 的性能和外观确认。" );
   return actions;
 }
 
@@ -150,6 +156,26 @@ export async function inspectProjectHealth(projectDirectory: string): Promise<Pr
   const availableExpressions = project.model.expressions.filter((expression) => isModelExpressionAvailable(project, expression)).length;
   const availableBehaviors = project.model.behaviors.filter((behavior) => isModelBehaviorAvailable(project, behavior)).length;
   const production = project.production;
+  const acceptance = await inspectProjectAcceptance(root, project, calibration, sessions, verification.valid, Boolean(draft));
+  const textureBounds = new Map<string, Rect>();
+  const irisLayers = project.layers.filter(layer => layer.role === "iris" && layer.visible !== false && layer.opacity > 0);
+  const diagnosticLayers = project.layers.filter(layer => irisLayers.includes(layer) || irisLayers.some(iris => iris.clipLayerId === layer.id));
+  for (const layer of diagnosticLayers) {
+    // Broken textures are already reported by verify. Diagnostics remain available for the other eyes.
+    if (verification.missingTextures.includes(layer.texture) || verification.invalidTextures.some(item => item.path === layer.texture)) continue;
+    try {
+      const alpha = await inspectLayerAlphaTopology(join(root, layer.texture), layer);
+      const bounds = alpha.components.length ? {
+        x: Math.min(...alpha.components.map(component => component.bounds.x)),
+        y: Math.min(...alpha.components.map(component => component.bounds.y)),
+        right: Math.max(...alpha.components.map(component => component.bounds.x + component.bounds.width)),
+        bottom: Math.max(...alpha.components.map(component => component.bounds.y + component.bounds.height))
+      } : undefined;
+      if (bounds) textureBounds.set(layer.id, { x: (bounds.x - layer.bounds.x) / layer.bounds.width, y: (bounds.y - layer.bounds.y) / layer.bounds.height,
+        width: (bounds.right - bounds.x) / layer.bounds.width, height: (bounds.bottom - bounds.y) / layer.bounds.height });
+    } catch { /* Keep the explicit layer/mesh-bounds fallback in the diagnostic report. */ }
+  }
+  const motionDiagnostics = measureMotionDiagnostics(project, textureBounds);
   return {
     version: 1,
     generatedAt: new Date().toISOString(),
@@ -158,6 +184,8 @@ export async function inspectProjectHealth(projectDirectory: string): Promise<Pr
     revision: calibration.revision,
     valid: verification.valid,
     score: healthScore(issues),
+    acceptance,
+    motionDiagnostics,
     capabilities: {
       rigLevel: project.rigLevel,
       safetyScale: project.quality.safetyScale,
@@ -181,7 +209,11 @@ export async function inspectProjectHealth(projectDirectory: string): Promise<Pr
     draft: { present: Boolean(draft), ...(draft ? { updatedAt: draft.updatedAt, ...(draft.label ? { label: draft.label } : {}) } : {}) },
     performances,
     issues,
-    nextActions: actionsFor(issues, unreviewed, Boolean(draft))
+    nextActions: [
+      ...actionsFor(issues, unreviewed, Boolean(draft), acceptance.ready),
+      ...(acceptance.performance.status !== "passed" ? ["测量当前 revision 的渲染性能；旧版本的性能结果不能代替当前版本。"] : []),
+      ...(acceptance.visual.status !== "accepted" ? ["查看当前 revision 的外观与连续动作，并通过现有 evidence 接口记录确认。"] : [])
+    ]
   };
 }
 
@@ -237,7 +269,7 @@ export async function scanProjectLibrary(rootDirectory: string, options: { maxDe
     summary: {
       total: projects.length,
       valid: projects.filter((project) => project.valid).length,
-      needsAttention: projects.filter((project) => project.issues.some((issue) => issue.severity !== "info")).length + failures.length,
+      needsAttention: projects.filter((project) => !project.acceptance.ready || project.issues.some((issue) => issue.severity !== "info")).length + failures.length,
       averageScore: projects.length === 0 ? 0 : Number((projects.reduce((sum, project) => sum + project.score, 0) / projects.length).toFixed(2)),
       missingClosedEyes: projects.filter((project) => project.capabilities.missingProductionAssets.includes("closed-eyes")).length,
       missingMouthShapes: projects.filter((project) => project.capabilities.missingProductionAssets.includes("mouth-shapes")).length,

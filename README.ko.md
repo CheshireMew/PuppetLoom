@@ -1,4 +1,4 @@
-> 이 저장소는 [CheshireMew/PuppetLoom](https://github.com/CheshireMew/PuppetLoom)의 **한국어 UI 포팅**입니다. 데스크톱 앱과 앱 안 메시지는 한국어입니다. 라이선스는 원본과 같은 AGPL-3.0-or-later입니다.
+> 이 문서는 [PuppetLoom 공식 저장소](https://github.com/CheshireMew/PuppetLoom)의 한국어 안내입니다. 한국어 번역과 앱 내 언어 전환에는 [sleeeppy의 기여](https://github.com/CheshireMew/PuppetLoom/pull/8)가 반영되어 있습니다. 라이선스는 AGPL-3.0-or-later입니다.
 
 <!-- readme-header:start -->
 
@@ -45,7 +45,7 @@ PuppetLoom은 Windows 데스크톱 앱, 결정적 CLI, 일반 폴더 프로젝�
 
 첫 결과는 “지금 있는 소재가 허용하는 범위에서 그럴듯하게 움직이는 것”을 목표로 합니다. PuppetLoom 자체는 없는 눈 감기나 입 모양을 파라미터로 가짜로 만들지 않습니다. 전체 Agent 제작 흐름은 원화 스타일로 정말 빠진 표정 소재를 보강할 수 있고, 이미 있는 다문 입은 다시 그리지 않습니다. 동작이 위험하면 범위를 줄이거나 막고, 캘리브레이션은 증거를 만든 뒤에야 현재 revision을 바꿉니다.
 
-이 포팅에서 앱 UI와 사용자에게 보이는 메시지는 한국어입니다. 레이어 이름 분류에 한국어 패턴도 넣었습니다. CLI 도움말과 기술 문서 전체는 아직 원문입니다.
+데스크톱 앱은 한국어, 중국어, 영어, 일본어를 지원하며, 제목 표시줄이나 제작 센터에서 언어를 바꿀 수 있습니다. 처음 실행할 때는 중국어로 열리고, 직접 고른 언어는 이 컴퓨터에 저장되어 다음 실행에도 유지됩니다. 레이어 이름 분류에는 한국어 패턴도 포함되어 있습니다. CLI 진단과 JSON 출력은 데스크톱 언어 설정과 별개로 기존 형식을 유지하며, CLI 도움말과 기술 문서 전체는 아직 원문입니다.
 
 ## See-Through와 효과의 한계
 
@@ -73,15 +73,17 @@ PuppetLoom의 목표는 자동화로 비교적 빠르게, 괜찮고 쓸 수 있�
 
 ## 빠른 시작
 
-지금은 Windows x64만 검증했습니다. 일반 사용자는 프로젝트가 만드는 NSIS 설치 파일을 쓸 수 있습니다. 소스에서 실행하려면 Node.js 24 이상, npm 11, WebGL2 그래픽이 필요합니다. 이 한국어 포팅에는 설치 파일을 따로 올려 두지 않았습니다. 아래처럼 소스에서 실행하면 됩니다.
+지금은 Windows x64만 검증했습니다. 일반 사용자는 프로젝트가 만드는 NSIS 설치 파일을 쓸 수 있습니다. 소스에서 실행하려면 Node.js 24 이상, npm 11, WebGL2 그래픽이 필요합니다. 공식 저장소에서 아래처럼 소스 코드를 받아 실행할 수 있습니다.
 
 ```powershell
-git clone https://github.com/sleeeppy/PuppetLoom.git
+git clone https://github.com/CheshireMew/PuppetLoom.git
 cd PuppetLoom
 npm ci
 npm run build
 npm run desktop
 ```
+
+앱이 열리면 제목 표시줄에서 **한국어**를 누릅니다. 화면에 즉시 반영되고, 앱을 닫았다 다시 열어도 한국어가 유지됩니다. 제작 센터의 언어 선택에서도 같은 설정을 바꿀 수 있습니다.
 
 또는 GitHub의 **Code → Download ZIP**으로 받아도 됩니다.
 

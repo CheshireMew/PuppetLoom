@@ -22,10 +22,11 @@ import type { Command } from "commander";
 import { positiveInteger, print, run } from "../cli-support.js";
 
 function libraryMarkdown(report: Awaited<ReturnType<typeof scanProjectLibrary>>): string {
+  const statusLabels = { passed: "通过", failed: "未通过", unmeasured: "未测量", stale: "结果已过期", invalid: "报告无效", accepted: "已接受", rejected: "已拒绝", unreviewed: "待确认" };
   const rows = report.projects.length > 0
-    ? report.projects.map((project) => `| ${project.project} | ${project.revision} | ${project.score} | ${project.valid ? "通过" : "失败"} | ${project.issues.filter((issue) => issue.severity !== "info").map((issue) => issue.message).join("；") || "—"} |`).join("\n")
-    : "| — | — | — | 未发现项目 | — |";
-  return `# PuppetLoom 项目库体检\n\n扫描根目录：${report.root}\n\n生成时间：${report.generatedAt}\n\n项目：${report.summary.total}；有效：${report.summary.valid}；需要处理：${report.summary.needsAttention}；平均分：${report.summary.averageScore}。\n\n| 项目 | Revision | 分数 | 验证 | 需要处理 |\n| --- | ---: | ---: | --- | --- |\n${rows}\n`;
+    ? report.projects.map((project) => `| ${project.project} | ${project.revision} | ${project.score} | ${statusLabels[project.acceptance.structure.status]} | ${statusLabels[project.acceptance.performance.status]} | ${statusLabels[project.acceptance.visual.status]} | ${project.issues.filter((issue) => issue.severity !== "info").map((issue) => issue.message).join("；") || "—"} |`).join("\n")
+    : "| — | — | — | 未发现项目 | — | — | — |";
+  return `# PuppetLoom 项目库体检\n\n扫描根目录：${report.root}\n\n生成时间：${report.generatedAt}\n\n项目：${report.summary.total}；结构有效：${report.summary.valid}；需要处理：${report.summary.needsAttention}；平均分：${report.summary.averageScore}。\n\n| 项目 | Revision | 分数 | 结构 | 性能 | 外观 | 需要处理 |\n| --- | ---: | ---: | --- | --- | --- | --- |\n${rows}\n`;
 }
 
 export function registerProductionCommands(program: Command): void {
