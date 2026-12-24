@@ -26,6 +26,15 @@ function layer(role: SemanticRole, side: "left" | "right" | "center" = "center")
 }
 
 describe("coherent semantic pose field", () => {
+  it("keeps the projected cheek tangent continuous across the ellipsoid rim",()=>{
+    const f:CoherentPoseField={...field,faceDepthProfile:{kind:"semantic-depth-v1",contourBand:.12,points:[]}};
+    const face=layer("face"),x=field.center.x+field.radiusX;
+    const point=(offset:number)=>applyCoherentPoseField(f,face,{x:x+offset,y:field.center.y},.85,.7);
+    const before=point(-1e-6),at=point(0),after=point(1e-6);
+    expect(Math.abs(before.x+after.x-2*at.x)).toBeLessThan(1e-7);
+    expect(Math.abs(before.y+after.y-2*at.y)).toBeLessThan(1e-7);
+  });
+
   it("lets an explicitly attached low front-hair point follow the scalp instead of the inferred fringe", () => {
     const hair = layer("frontHair");
     const point = { x: 0.62, y: 0.48 };

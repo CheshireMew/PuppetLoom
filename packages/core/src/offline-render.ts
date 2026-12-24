@@ -1,9 +1,16 @@
 import sharp from "sharp";
+import { captureDrawPasses } from "./capture-rig.js";
 import { join, resolve } from "node:path";
 import { deformedPoints } from "./deform.js";
 import { authoredLayersInRenderOrder, authoredOpacityFor, featureGatedMotionState, normalizedBlendMode, type SupportedBlendMode } from "./render-contract.js";
 import type { ImportedPsd, PixelBuffer } from "./psd.js";
-import type { MotionState, Point, PuppetLoomProject } from "./types.js";
+import type { LayerBinding, MotionState, Point, PuppetLoomProject, Rect } from "./types.js";
+
+type Fragment = (index: number, r: number, g: number, b: number, alpha: number, mode: SupportedBlendMode) => void;
+interface RenderProbe {
+  rect: Rect;
+  begin: (id: string, opacity: number) => Fragment;
+}
 
 interface RasterPoint extends Point {
   u: number;
@@ -58,7 +65,8 @@ function rasterTriangle(
   clipMask: Uint8Array | undefined,
   blendMode: SupportedBlendMode,
   maskOutput?: Uint8Array,
-  coverage?: Uint8Array
+  coverage?: Uint8Array,
+  fragment?: Fragment
 ): void {
   const [a, b, c] = triangle;
   const area = edge(a, b, c);
@@ -87,19 +95,68 @@ function rasterTriangle(
       }
       const alpha = Math.round(sampledAlpha * opacity);
       if (alpha <= 0) continue;
+      fragment?.(pixelIndex, red, green, blue, alpha, blendMode);
       blend(output.data, pixelIndex * 4, red, green, blue, alpha, blendMode);
     }
   }
 }
 
+// Subpixel coverage for small, articulated features. Restrict the supersampled
+// buffer to the local mouth or hand and clip teeth/tongue at the same scale.
+function drawDetailLayer(output: PixelBuffer, vertices: RasterPoint[], indices: number[], source: PixelBuffer,
+  opacity: number, mode: SupportedBlendMode, mask?: { points: RasterPoint[]; indices: number[]; source: PixelBuffer },
+  fragment?: Fragment): boolean {
+  const scale = 4;
+  let left = output.width, top = output.height, right = 0, bottom = 0;
+  for (const p of vertices) {
+    left = Math.min(left, Math.floor(p.x)); top = Math.min(top, Math.floor(p.y));
+    right = Math.max(right, Math.ceil(p.x)); bottom = Math.max(bottom, Math.ceil(p.y));
+  }
+  left = Math.max(0, left); top = Math.max(0, top);
+  const width = (Math.min(output.width, right) - left) * scale;
+  const height = (Math.min(output.height, bottom) - top) * scale;
+  if (width <= 0 || height <= 0) return true;
+  if (width * height > 4_000_000) return false;
+  const buffer = { width, height, data: new Uint8ClampedArray(width * height * 4) };
+  const clip = mask ? new Uint8Array(width * height) : undefined;
+  const draw = (points: RasterPoint[], triangles: number[], texture: PixelBuffer, stencil: boolean) => {
+    const local = points.map(p => ({ ...p, x: (p.x - left) * scale, y: (p.y - top) * scale }));
+    const coverage = new Uint8Array(width * height);
+    for (let i = 0; i < triangles.length; i += 3) {
+      rasterTriangle(buffer, texture, [local[triangles[i]!]!, local[triangles[i+1]!]!, local[triangles[i+2]!]!],
+        1, stencil ? undefined : clip, "normal", stencil ? clip : undefined, coverage);
+    }
+  };
+  if (mask) draw(mask.points, mask.indices, mask.source, true);
+  draw(vertices, indices, source, false);
+  for (let y = 0; y < height; y += scale) for (let x = 0; x < width; x += scale) {
+    let r = 0, g = 0, b = 0, a = 0;
+    for (let j = y; j < y + scale; j++) for (let i = x; i < x + scale; i++) {
+      const p = (j * width + i) * 4, alpha = buffer.data[p + 3]!;
+      a += alpha; r += alpha * buffer.data[p]!; g += alpha * buffer.data[p + 1]!; b += alpha * buffer.data[p + 2]!;
+    }
+    if (a > 0) {
+      const index = (top + y / scale) * output.width + left + x / scale;
+      const alpha = opacity * a / (scale * scale);
+      fragment?.(index, r / a, g / a, b / a, alpha, mode);
+      blend(output.data, index * 4, r / a, g / a, b / a, alpha, mode);
+    }
+  }
+  return true;
+}
+
 export function renderProjectPoseWithSources(project: PuppetLoomProject, sources: Map<string, PixelBuffer>, state: MotionState, width: number, height: number): PixelBuffer {
+  return rasterPose(project, sources, state, width, height);
+}
+
+function rasterPose(project: PuppetLoomProject, sources: Map<string, PixelBuffer>, state: MotionState, width: number, height: number, probe?: RenderProbe): PixelBuffer {
   const renderState = featureGatedMotionState(project, state);
   const output: PixelBuffer = { width, height, data: new Uint8ClampedArray(width * height * 4) };
-  const scale = Math.min(width / project.canvas.width, height / project.canvas.height);
+  const scale = probe ? 1 : Math.min(width / project.canvas.width, height / project.canvas.height);
   const drawnWidth = project.canvas.width * scale;
   const drawnHeight = project.canvas.height * scale;
-  const offsetX = (width - drawnWidth) * 0.5;
-  const offsetY = (height - drawnHeight) * 0.5;
+  const offsetX = probe ? -probe.rect.x : (width - drawnWidth) * 0.5;
+  const offsetY = probe ? -probe.rect.y : (height - drawnHeight) * 0.5;
   const toPixel = (point: Point): Point => ({ x: offsetX + point.x * project.canvas.width * scale, y: offsetY + point.y * project.canvas.height * scale });
   const clipMasks = new Map<string, Uint8Array>();
   const maskFor = (layerId: string): Uint8Array | undefined => {
@@ -119,14 +176,28 @@ export function renderProjectPoseWithSources(project: PuppetLoomProject, sources
     clipMasks.set(layerId, mask);
     return mask;
   };
-  for (const layer of authoredLayersInRenderOrder(project, renderState)) {
+  const entries = authoredLayersInRenderOrder(project, renderState).map(layer=>({layer}));
+  const geometry=(l:LayerBinding)=>deformedPoints(project,l,renderState);
+  const alpha=(l:LayerBinding)=>authoredOpacityFor(project,l,renderState);
+  for (const {entry:{layer},ranges,points:posed,opacity:visibility} of captureDrawPasses(project,renderState,entries,geometry,alpha)) {
     const source = sources.get(layer.id);
-    const opacity = authoredOpacityFor(project, layer, renderState);
+    const opacity = visibility ?? alpha(layer);
+    const fragment = probe?.begin(layer.id, opacity);
     if (!source || opacity <= 0) continue;
-    const points = deformedPoints(project, layer, renderState);
+    const points = posed ?? geometry(layer);
+    if ((layer.mouthPart && layer.mouthPart !== "rest") || (posed && layer.role === "hand")) {
+      const raster = (vertices: Point[], uvs: Point[]) => vertices.map((p, i) => ({ ...toPixel(p), u: uvs[i]!.x, v: uvs[i]!.y }));
+      const mask = layer.clipLayerId ? project.layers.find(l => l.id === layer.clipLayerId) : undefined;
+      const texture = mask && sources.get(mask.id);
+      const indices = ranges ? ranges.flatMap(r => layer.mesh.triangles.slice(r.start,r.start+r.count)) : layer.mesh.triangles;
+      if (drawDetailLayer(output, raster(points, layer.mesh.uvs), indices, source, opacity,
+        normalizedBlendMode(layer.blendMode), mask && texture ? { points: raster(deformedPoints(project, mask, renderState), mask.mesh.uvs),
+          indices: mask.mesh.triangles, source: texture } : undefined, fragment)) continue;
+    }
     const clip = layer.clipLayerId ? maskFor(layer.clipLayerId) : undefined;
     const coverage = new Uint8Array(width * height);
-    for (let index = 0; index < layer.mesh.triangles.length; index += 3) {
+    for (const {start,count} of ranges ?? [{start:0,count:layer.mesh.triangles.length}])
+    for (let index = start; index < start+count; index += 3) {
       const ia = layer.mesh.triangles[index];
       const ib = layer.mesh.triangles[index + 1];
       const ic = layer.mesh.triangles[index + 2];
@@ -137,10 +208,66 @@ export function renderProjectPoseWithSources(project: PuppetLoomProject, sources
       const a = { ...toPixel(pa), u: ua.x, v: ua.y };
       const b = { ...toPixel(pb), u: ub.x, v: ub.y };
       const c = { ...toPixel(pc), u: uc.x, v: uc.y };
-      rasterTriangle(output, source, [a, b, c], opacity, clip, normalizedBlendMode(layer.blendMode), undefined, coverage);
+      rasterTriangle(output, source, [a, b, c], opacity, clip, normalizedBlendMode(layer.blendMode), undefined, coverage, fragment);
     }
   }
   return output;
+}
+
+/** Attribute occlusion after UV sampling, per-pass clipping and transparency.
+ * Omitting a draw leaves the clip masks, joint transforms and layer order intact. */
+export function measureLayerVisibility(project: PuppetLoomProject, sources: Map<string, PixelBuffer>,
+  state: MotionState, layerId: string, rect: Rect) {
+  const { x, y, width, height } = rect;
+  if (![x,y,width,height].every(Number.isSafeInteger) || x < 0 || y < 0 || width < 1 || height < 1 ||
+    x + width > project.canvas.width || y + height > project.canvas.height) throw new Error("选区必须位于原画布内，单位为整数像素。");
+  if (!project.layers.some(l => l.id === layerId) || !sources.has(layerId)) throw new Error("找不到目标图层或纹理。");
+  const make = () => ({ width, height, data:new Uint8ClampedArray(width*height*4) });
+  const isolated = make(), without = make();
+  const remaining = new Float32Array(width*height);
+  const blocked = new Map<string,number>();
+  const blendModes = new Set<SupportedBlendMode>();
+  let passes = 0, opacity = 0;
+  const composite = rasterPose(project, sources, state, width, height, {
+    rect,
+    begin(id, alpha) {
+      if (id === layerId) {
+        passes++;
+        opacity = Math.max(opacity, alpha);
+      }
+      return (i,r,g,b,byte,mode) => {
+        const a = byte / 255;
+        if (id === layerId) {
+          blend(isolated.data, i*4, r,g,b,byte,"normal");
+          remaining[i] = a + remaining[i]! * (1-a);
+        } else {
+          blend(without.data, i*4, r,g,b,byte,mode);
+          if (remaining[i]! > 0) {
+            const loss = remaining[i]! * a;
+            blocked.set(id, (blocked.get(id) ?? 0) + loss);
+            remaining[i] = remaining[i]! - loss;
+          }
+        }
+        if (mode !== "normal") blendModes.add(mode);
+      };
+    }
+  });
+  const visible = remaining.reduce((s,v) => s+v,0);
+  const coveredBy = [...blocked].map(([layer,alphaPixels]) => ({layer,alphaPixels})).sort((a,b) => b.alphaPixels-a.alphaPixels);
+  const painted = coveredBy.reduce((s,l) => s+l.alphaPixels, visible);
+  return { isolated, without, composite, measurement: {
+    layerId, rect, passes, opacity, paintedAlphaPixels: painted, visibleAlphaPixels: visible,
+    visibleFraction: painted ? visible/painted : null, coveredBy, nonNormalBlendModes: [...blendModes],
+    status: !passes ? "not-drawn" : !opacity ? "zero-opacity" : !painted ? "no-samples" :
+      !visible ? "covered" : coveredBy.length ? "partial" : "exposed"
+  } };
+}
+
+export async function visibilityStripPng({ isolated, without, composite }: ReturnType<typeof measureLayerVisibility>) {
+  const { width, height } = isolated;
+  return sharp({create: {width: width*3, height, channels:4, background:"#00000000"}}).composite(
+    [isolated, composite, without].map((frame,i) => ({input: Buffer.from(frame.data), raw: { width, height, channels:4 as const }, left:i*width, top:0}))
+  ).png().toBuffer();
 }
 
 export function renderProjectPose(project: PuppetLoomProject, imported: ImportedPsd, state: MotionState, width: number, height: number): PixelBuffer {

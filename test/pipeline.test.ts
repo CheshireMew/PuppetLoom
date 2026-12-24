@@ -85,7 +85,7 @@ describe("project creation", () => {
     expect(project.runtime.semanticCage?.validation.confidence).toBeGreaterThan(0.6);
     expect(project.layers).toHaveLength(19);
     expect(project.runtime.features.mouthMotion).toBe(false);
-    expect(project.quality.poseValidations).toHaveLength(13);
+    expect(project.quality.poseValidations).toHaveLength(17);
     expect(verification.valid).toBe(true);
     for (const relative of [
       "puppetloom.json", "source/source.psd", "source/reference.png", "reports/build-report.json",

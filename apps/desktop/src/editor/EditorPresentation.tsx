@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
+import { FlexiblePartControls } from "./FlexiblePartControls.js";
 import type {
   AnchorGraph,
   CalibrationOverrides,
@@ -768,6 +769,10 @@ export function EditorInspectorPanel({
         <div className="order-row"><span>绘制顺序 #{selectedLayer.order}</span><button className="icon-only" aria-label="向后移动一层" title="向后移动一层" disabled={locked} onClick={() => onMoveLayer(-1)}><ArrowDown aria-hidden="true" /></button><button className="icon-only" aria-label="向前移动一层" title="向前移动一层" disabled={locked} onClick={() => onMoveLayer(1)}><ArrowUp aria-hidden="true" /></button></div>
         {(["head", "body", "gaze", "physics"] as const).map((key) => <label className="range-row" key={key}><span>{weightLabels[key]} {selectedLayer.weights[key].toFixed(2)}</span><input disabled={locked} type="range" min="0" max="1" step="0.01" value={selectedLayer.weights[key]} onChange={(event) => onLayerProperty({ weights: { [key]: Number(event.target.value) } })} /></label>)}
 
+        {["frontHair", "sideHair", "backHair"].includes(selectedLayer.role) &&
+          <label className="range-row"><span>头发重力<output>{(selectedLayer.hairGravity ?? 0).toFixed(2)}</output></span>
+            <input disabled={locked} type="range" min="0" max="1" step="0.01" value={selectedLayer.hairGravity ?? 0} onChange={e => onLayerProperty({ hairGravity: Number(e.target.value) })} /></label>}
+        <FlexiblePartControls key={selectedLayer.id} layer={selectedLayer} canvas={project.canvas} vertex={selectedVertex} onChange={flexibleParts => onLayerProperty({ flexibleParts })} />
         <section className="mesh-density">
           <h3>网格密度</h3>
           {selectedLayer.mesh.topology === "art" && selectedLayer.mesh.art ? <>

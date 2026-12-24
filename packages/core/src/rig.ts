@@ -1,3 +1,4 @@
+import { bindMouthParts } from "./oral-rig.js";
 import { rectCenter, rectUnion, roundPoint, roundRect } from "./math.js";
 import { suggestedRigLevel, type ImportedLayer, type ImportedPsd } from "./psd.js";
 import { buildSemanticControlCage } from "./semantic-cage.js";
@@ -6,6 +7,7 @@ import { makeGridMesh } from "./mesh.js";
 import { PUPPETLOOM_PROJECT_VERSION } from "./types.js";
 import { createDefaultAuthoringModel } from "./model.js";
 import { frontHairPhysicsMask } from "./front-hair-geometry.js";
+import { defaultHairGravity } from "./flex.js";
 import { hairAttachmentInfluences, inferHairStrands } from "./hair-strands.js";
 import { defaultFaceDepthProfile } from "./rig-extension-defaults.js";
 import type {
@@ -387,6 +389,7 @@ export function buildRig(input: BuildRigInput): PuppetLoomProject {
       binding.mesh.influences.physics = binding.mesh.points.map((point) => frontHairPhysicsMask(binding, point));
     }
     if (hairRoles.has(binding.role)) {
+      if (level !== "minimal") binding.hairGravity = defaultHairGravity(binding);
       const hairStrands = inferHairStrands(layer, binding, imported.canvas);
       if (hairStrands.length >= 2) {
         binding.hairStrands = hairStrands;
@@ -408,7 +411,7 @@ export function buildRig(input: BuildRigInput): PuppetLoomProject {
   const features = featuresFor(imported, level);
   const poseField = poseFieldFor(anchors, level);
   const semanticCage = level === "semantic" ? buildSemanticControlCage(imported) : undefined;
-  return {
+  const project: PuppetLoomProject = {
     version: PUPPETLOOM_PROJECT_VERSION,
     name: input.name,
     canvas: imported.canvas,
@@ -428,6 +431,8 @@ export function buildRig(input: BuildRigInput): PuppetLoomProject {
     quality: { poseValidations: [], safetyScale: 1, issues: [] },
     disabledReasons: disabledReasons(features, imported, level)
   };
+  bindMouthParts(project);
+  return project;
 }
 
 export function isHeadRole(role: SemanticRole): boolean {

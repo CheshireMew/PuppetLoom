@@ -6,7 +6,9 @@ import { artifactPath } from "../../../test/support/artifacts.js";
 
 describe("real character benchmark manifest", () => {
   it("accepts an empty material-ready corpus and reports that samples are still pending", async () => {
-    const report = await runCharacterBenchmarks("benchmarks/real-characters/corpus.json");
+    const file=artifactPath("empty-corpus.json");
+    await writeFile(file,JSON.stringify({version:1,name:"empty",characters:[]}));
+    const report = await runCharacterBenchmarks(file);
     expect(report.passed).toBe(true);
     expect(report.readyForMaterials).toBe(true);
     expect(report.summary).toEqual({ declared: 0, executed: 0, passed: 0, failed: 0 });

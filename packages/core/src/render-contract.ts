@@ -1,3 +1,4 @@
+import { captureOrder } from "./capture-rig.js";
 import { evaluateLayerAuthoring, evaluateLayerAuthoringResolved, resolveMotionState, type EvaluatedLayerAuthoring } from "./model.js";
 import { characterLayerVisible, characterMotionState } from "./character-state.js";
 import { constrainMotionState } from "./collision-constraints.js";
@@ -62,6 +63,14 @@ export function featureGatedMotionState(project: PuppetLoomProject, state: Motio
   // leaving default asymmetric parameters at zero would reopen both eyes on the
   // second pass even though the global blink had already resolved to one.
   const parameters = { ...(resolved.parameters ?? {}) };
+  const mouthEnabled = project.runtime.features.mouthMotion;
+  const vowelsEnabled = mouthEnabled && project.runtime.features.visemes;
+  const total = (resolved.mouthA ?? 0) + (resolved.mouthI ?? 0) + (resolved.mouthU ?? 0) + (resolved.mouthE ?? 0) + (resolved.mouthO ?? 0);
+  const scale = vowelsEnabled ? 1 / Math.max(1, total) : 0;
+  for (const p of project.model?.parameters ?? []) {
+    if (p.semantic === "mouth-open") parameters[p.id] = mouthEnabled ? resolved.mouthOpen : 0;
+    else if (p.semantic?.startsWith("mouth-")) parameters[p.id] = (parameters[p.id] ?? 0) * scale;
+  }
   for (const id of blinkLeftParameterIds) if (parameters[id] !== undefined) parameters[id] = blinkLeft;
   for (const id of blinkRightParameterIds) if (parameters[id] !== undefined) parameters[id] = blinkRight;
   return {
@@ -71,11 +80,11 @@ export function featureGatedMotionState(project: PuppetLoomProject, state: Motio
     blinkLeft,
     blinkRight,
     mouthOpen: project.runtime.features.mouthMotion ? resolved.mouthOpen : 0,
-    mouthA: project.runtime.features.visemes ? resolved.mouthA ?? 0 : 0,
-    mouthI: project.runtime.features.visemes ? resolved.mouthI ?? 0 : 0,
-    mouthU: project.runtime.features.visemes ? resolved.mouthU ?? 0 : 0,
-    mouthE: project.runtime.features.visemes ? resolved.mouthE ?? 0 : 0,
-    mouthO: project.runtime.features.visemes ? resolved.mouthO ?? 0 : 0
+    mouthA: (resolved.mouthA ?? 0) * scale,
+    mouthI: (resolved.mouthI ?? 0) * scale,
+    mouthU: (resolved.mouthU ?? 0) * scale,
+    mouthE: (resolved.mouthE ?? 0) * scale,
+    mouthO: (resolved.mouthO ?? 0) * scale
   };
 }
 
@@ -100,7 +109,7 @@ export function layersInRenderOrder(layers: LayerBinding[]): LayerBinding[] {
 export function authoredLayersInRenderOrder(project: PuppetLoomProject, state: MotionState): LayerBinding[] {
   const resolved = featureGatedMotionState(project, state);
   const offsets = new Map(project.layers.map((layer) => [layer.id, evaluateLayerAuthoring(project, layer, resolved).drawOrderOffset]));
-  const authoredOrder = (layer: LayerBinding): number => layer.order + (offsets.get(layer.id) ?? 0);
+  const authoredOrder = (layer: LayerBinding): number => captureOrder(project,layer,resolved,layer.order + (offsets.get(layer.id) ?? 0));
   const face = project.layers.find((layer) => layer.role === "face");
   const faceOrder = face ? authoredOrder(face) : undefined;
   const effectiveOrder = (layer: LayerBinding): number => poseDependentOrder(project, layer, resolved, authoredOrder(layer), faceOrder);
@@ -123,8 +132,11 @@ export function opacityFor(layer: LayerBinding, state: MotionState): number {
     return layer.role === "eyeClosed" ? 0 : layer.opacity;
   }
   const blink = layer.side === "left" ? state.blinkLeft ?? state.blink : layer.side === "right" ? state.blinkRight ?? state.blink : state.blink;
-  if (layer.role === "eyeClosed") return (layer.opacity === 0 ? 1 : layer.opacity) * blink;
-  if (layer.role === "eyeWhite" || layer.role === "iris" || layer.role === "eyelash") return layer.opacity * (1 - blink);
+  // Wait for the physical aperture to close most of the way. A full-span
+  // crossfade creates translucent pupils and two superimposed lash lines.
+  const lidMix = Math.min(1,Math.max(0,(blink-.68)/.26));
+  if (layer.role === "eyeClosed") return (layer.opacity === 0 ? 1 : layer.opacity) * lidMix;
+  if (layer.role === "eyeWhite" || layer.role === "iris" || layer.role === "eyelash") return layer.opacity * (1 - lidMix);
   if (layer.role !== "mouth") return layer.opacity;
   const openness = Math.max(0, Math.min(1, state.mouthOpen));
   const variant = layer.mouthVariant ?? "closed";
@@ -139,6 +151,25 @@ export function opacityFor(layer: LayerBinding, state: MotionState): number {
 }
 
 function projectOpacityFor(project: PuppetLoomProject, layer: LayerBinding, state: MotionState): number {
+  if (layer.mouthPart) {
+    const mix = smoothstep((state.mouthOpen - .025) / .095);
+    if (layer.mouthPart === "rest") return layer.opacity * (1 - mix);
+    if (layer.mouthPart === "teeth") return layer.opacity * mix * smoothstep((state.mouthOpen - .1) / .22);
+    if (layer.mouthPart === "tongue") return layer.opacity * mix * smoothstep((state.mouthOpen - .16) / .28);
+    return layer.opacity * mix;
+  }
+  if (layer.role === "mouth" && project.runtime.features.visemes) {
+    // Completed mouth sprites are alternatives, unlike the parts of a shared cavity.
+    // Select one complete drawing so open, closed and vowel art cannot stack.
+    const variants = mouthVariantsFor(project);
+    const letters = ["a", "i", "u", "e", "o"] as const;
+    const weights = [state.mouthA, state.mouthI, state.mouthU, state.mouthE, state.mouthO].map(w => w ?? 0);
+    const best = weights.indexOf(Math.max(...weights));
+    const chosen = letters[best]!;
+    if (weights[best]! >= .2 && variants.has(chosen) && state.mouthOpen > .06)
+      return layer.mouthVariant === chosen ? layer.opacity : 0;
+    if (letters.some(v => v === layer.mouthVariant)) return 0;
+  }
   if (layer.role === "mouth" && (layer.mouthVariant === "closed" || layer.mouthVariant === "open")) {
     const activeMouthVariants = mouthVariantsFor(project);
     if (activeMouthVariants.has("closed") && activeMouthVariants.has("open") && !activeMouthVariants.has("slight")) {
@@ -197,7 +228,7 @@ export function authoredRenderFrame(project: PuppetLoomProject, state: MotionSta
     const reusable = canReuseBuffers ? authoringByLayerId.get(layer.id) : undefined;
     authoringByLayerId.set(layer.id, evaluateLayerAuthoringResolved(project, layer, resolved, reusable));
   }
-  const authoredOrder = (layer: LayerBinding): number => layer.order + (authoringByLayerId.get(layer.id)?.drawOrderOffset ?? 0);
+  const authoredOrder = (layer: LayerBinding): number => captureOrder(project,layer,resolved,layer.order + (authoringByLayerId.get(layer.id)?.drawOrderOffset ?? 0));
   const face = project.layers.find((layer) => layer.role === "face");
   const faceOrder = face ? authoredOrder(face) : undefined;
   const effectiveOrder = (layer: LayerBinding): number => poseDependentOrder(project, layer, resolved, authoredOrder(layer), faceOrder);

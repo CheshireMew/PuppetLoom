@@ -4,6 +4,7 @@ import { deformedPoints, neutralMotionState } from "../src/deform.js";
 import { makeGridMesh } from "../src/mesh.js";
 import { createDefaultAuthoringModel, evaluateLayerAuthoring, resolveMotionState, resolveParameterValues } from "../src/model.js";
 import { planStandardPerformanceActions } from "../src/performance-actions.js";
+import { reviewAction } from "../src/action-review.js";
 import type { LayerBinding, PuppetLoomProject, SemanticRole, Side } from "../src/types.js";
 
 function layer(id: string, role: SemanticRole, side: Side, x: number, y: number, extra: Partial<LayerBinding> = {}): LayerBinding {
@@ -29,7 +30,7 @@ function project(): PuppetLoomProject {
       layer("mouth-slight", "mouth", "center", 0.44, 0.31, { mouthVariant: "slight" }),
       layer("mouth-open", "mouth", "center", 0.44, 0.31, { mouthVariant: "open" }),
       layer("ear-headwear", "headwear", "center", 0.38, 0.08, { secondaryAnchors: { earHingeLeft: { x: 0.41, y: 0.1 }, earHingeRight: { x: 0.47, y: 0.1 } } }),
-      layer("arm-left", "hand", "left", 0.58, 0.42), layer("arm-right", "hand", "right", 0.3, 0.42),
+      layer("arm-left", "arm", "left", 0.58, 0.42), layer("arm-right", "arm", "right", 0.3, 0.42),
       layer("leg-left", "leg", "left", 0.52, 0.68), layer("leg-right", "leg", "right", 0.36, 0.68),
       layer("tail", "tail", "center", 0.64, 0.62)
     ],
@@ -44,9 +45,67 @@ function project(): PuppetLoomProject {
 }
 
 describe("standard performance action library", () => {
+  it("leads with the eyes and preserves existing gestures in the daily plan", () => {
+    const p = project();
+    const plan = planStandardPerformanceActions(p, 0);
+    expect(plan.profile).toBe("daily");
+    expect(plan.parts.find(v => v.part === "arm-left")?.status).toBe("skipped");
+    expect(plan.behaviors.map(b=>b.id)).not.toContain("action-step-in-place");
+    const q = applyAuthoringOperations(p,plan.patch!.operations);
+    const {report, pose} = reviewAction(q,"action-listen");
+    const onset = (id:string) => report.primary.find(t => t.id === id)!.firstChange!;
+    expect(onset("param-gaze-x")).toBeLessThan(onset("param-head-yaw"));
+    expect(onset("param-head-yaw")).toBeLessThan(onset("param-body-sway"));
+    expect([pose.headYaw,pose.gazeX,pose.bodySway]).toEqual([0,0,0]);
+    const previous = q.model.behaviors.find(b => b.id === "action-listen")!;
+    previous.tracks[0]!.keyframes[2]!.value = .23;
+    const again = planStandardPerformanceActions(q,1);
+    expect(again.changed).toBe(false);
+    expect(again.preserved).toContain(previous.id);
+  });
+
+  it("uses the artist's control range once and leaves the matching generic rotation at rest", () => {
+    const p = project();
+    p.model.parameters.push({ id: "lean", name: "Lean", kind: "continuous", group: "body", min: -3, default: 1, max: 3 });
+    p.model.bindings.push({ id: "lean-bind", target: { kind: "layer", id: "arm-left" }, parameterIds: ["lean"],
+      keyforms: [-3, 1, 3].map(value => ({ values: [value],
+        transform: { translation: { x: 0, y: 0 }, rotationDegrees: value - 1, scale: { x: 1, y: 1 } } })) });
+    const plan = planStandardPerformanceActions(p, 0, "daily", { "body-roll": "lean" });
+    const q = applyAuthoringOperations(p, plan.patch!.operations);
+    const tracks = q.model.behaviors.find(b => b.id === "action-listen")!.tracks;
+    const values = (id: string) => tracks.find(t => t.target.id === id)!.keyframes.map(k => k.value);
+    expect(Math.max(...values("lean"))).toBeCloseTo(1.36);
+    expect(Math.min(...values("lean"))).toBeCloseTo(.6);
+    expect(values("param-body-roll")).toEqual([0, 0]);
+    expect(() => planStandardPerformanceActions(p, 0, "daily", { "body-roll": "lean", "head-roll": "lean" })).toThrow();
+    expect(() => planStandardPerformanceActions(p, 0, "daily", { "body-roll": "param-gaze-x" })).toThrow();
+    p.model.bindings = [];
+    expect(() => planStandardPerformanceActions(p, 0, "daily", { "body-roll": "lean" })).toThrow();
+  });
+
+  it("does not rotate a palm as a whole arm or build one half of a step", () => {
+    const p = project();
+    p.layers.find(l => l.id === "arm-right")!.role = "hand";
+    p.layers.find(l => l.id === "leg-left")!.role = "foot";
+    const plan = planStandardPerformanceActions(p, 0, "extended");
+    expect(plan.behaviors.map(b => b.id)).not.toContain("action-wave-right");
+    expect(plan.parts.find(v => v.part === "leg-right")?.status).toBe("skipped");
+    expect(plan.patch!.operations.some(op => op.op === "upsert-parameter" && op.parameter.id.startsWith("param-performance-leg"))).toBe(false);
+  });
+
+  it("keeps split hands and disabled eye controls out of template motion", () => {
+    const p = project();
+    p.layers.push(layer("raised", "hand","left",.7,.25));
+    p.runtime.features.blink = false;
+    const plan = planStandardPerformanceActions(p,0,"extended");
+    const ids = plan.behaviors.map(b=>b.id);
+    expect(ids).not.toContain("action-wave-left");
+    expect(ids).not.toContain("action-double-blink");
+    expect(ids).toContain("action-wave-right");
+  });
   it("authors reusable expressions, gestures, and idempotent limb bindings", () => {
     const before = project();
-    const plan = planStandardPerformanceActions(before, 4);
+    const plan = planStandardPerformanceActions(before, 4, "extended");
     expect(plan.changed).toBe(true);
     expect(plan.expressions.map((value) => value.id)).toContain("performance-surprised");
     expect(plan.behaviors.map((value) => value.id)).toEqual(expect.arrayContaining(["action-wave-left", "action-wave-right", "action-step-in-place", "action-bow", "action-ear-flick", "action-tail-wag"]));
@@ -54,13 +113,13 @@ describe("standard performance action library", () => {
     expect(plan.patch?.previews).toHaveLength(12);
     expect(plan.patch?.previews.map((preview) => preview.id)).toEqual(expect.arrayContaining(["action-ear-flick", "action-tail-wag"]));
     const after = applyAuthoringOperations(before, plan.patch!.operations);
-    expect(planStandardPerformanceActions(after, 5).changed).toBe(false);
+    expect(planStandardPerformanceActions(after, 5, "extended").changed).toBe(false);
     expect(after.model.bindings.filter((binding) => binding.id.includes("performance-arm-left"))).toHaveLength(1);
   });
 
   it("moves a separated arm through an authored behavior and returns it to rest", () => {
     const before = project();
-    const after = applyAuthoringOperations(before, planStandardPerformanceActions(before, 0).patch!.operations);
+    const after = applyAuthoringOperations(before, planStandardPerformanceActions(before, 0, "extended").patch!.operations);
     const arm = after.layers.find((value) => value.id === "arm-left")!;
     const activeState = { headYaw: 0, headPitch: 0, headRoll: 0, bodySway: 0, bodyPitch: 0, bodyRoll: 0, gazeX: 0, gazeY: 0, breath: 0, hairX: 0, hairY: 0, backHairX: 0, backHairY: 0, ahogeX: 0, ahogeY: 0, headwearX: 0, headwearY: 0, earX: 0, earY: 0, clothX: 0, clothY: 0, tailX: 0, tailY: 0, accessoryX: 0, accessoryY: 0, blink: 0, mouthOpen: 0, behavior: { id: "action-wave-left", timeSeconds: 0.8 } };
     expect(resolveParameterValues(after, activeState)["param-performance-arm-left"]).toBeCloseTo(1);

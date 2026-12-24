@@ -265,7 +265,7 @@ export async function enhanceProject(options: EnhanceOptions): Promise<EnhanceRe
 
   const blinkEnabled = ["left", "right"].every((side) => layers.some((layer) => layer.role === "eyeClosed" && layer.side === side));
   const mouthMotionEnabled = ["closed", "open"].every((variant) => layers.some((layer) => layer.role === "mouth" && (layer.mouthVariant ?? "closed") === variant && layer.opacity > 0));
-  const visemesEnabled = ["a", "i", "u", "e", "o"].every((variant) => layers.some((layer) => layer.role === "mouth" && layer.mouthVariant === variant && layer.opacity > 0));
+  const visemesEnabled = layers.some(l => l.mouthPart === "cavity") || ["a", "i", "u", "e", "o"].every((variant) => layers.some((layer) => layer.role === "mouth" && layer.mouthVariant === variant && layer.opacity > 0));
   const nextProject: PuppetLoomProject = {
     ...project,
     version: PUPPETLOOM_PROJECT_VERSION,

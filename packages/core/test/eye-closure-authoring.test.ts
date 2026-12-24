@@ -21,6 +21,35 @@ function fixture(padding: number, role: "eyelash" | "eyeWhite" = "eyelash") {
 }
 
 describe("pixel-derived eye closure", () => {
+  it("uses a separate half-open shape and the original canthus tilt on painted eyes",()=>{
+    const white=fixture(8,"eyeWhite");
+    const {data,width}=white.pixels;
+    data.fill(0);
+    for(let x=2;x<=21;x++){
+      const center=9+Math.floor(x/5),r=6-Math.floor(Math.abs(x-11)/2);
+      for(let y=center-r;y<=center+r;y++)data[(y*width+x)*4+3]=255;
+    }
+    const profile=eyeInkProfile(white.layer,white.pixels)!;
+    const at=(x:number)=>closedEyePoint({x,y:4},"eyeWhite",profile,profile);
+    expect(at(12).y).toBeGreaterThan(at(-4).y);
+    const binding=eyeClosureBinding(white.layer,white.pixels,white.layer,white.pixels,"param-blink-left");
+    expect(binding.keyforms.map(k=>k.values[0])).toEqual([0,.5,1]);
+    const delta=(k:number)=>binding.keyforms[k]!.meshPointDeltas!["1"]!.y;
+    expect(delta(1)).not.toBeCloseTo(delta(2)/2);
+  });
+
+  it("clips a texture-rig iris at half blink without showing a second lash",()=>{
+    const lash=fixture(0).layer;
+    lash.opacity=1;
+    const state={...neutralMotionState,blink:.5};
+    expect(opacityFor(lash,state)).toBe(1);
+    expect(opacityFor({...lash,role:"eyeClosed"},state)).toBe(0);
+    const iris={...lash,role:"iris" as const,clipLayerId:"white"};
+    const point={x:3,y:2};
+    expect(blinkPoint({} as never,iris,point,.5)).toEqual(point);
+    expect(opacityFor({...lash,role:"eyeClosed"},{...state,blink:1})).toBe(1);
+  });
+
   it("keeps authored eyelash geometry opaque and skips the procedural blink in geometry mode", () => {
     const { layer } = fixture(0);
     layer.opacity = 1;

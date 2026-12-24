@@ -288,6 +288,9 @@ function applyLayerOverride(layer: LayerBinding, override: LayerCalibrationOverr
   else if (override.headwearPerspective !== undefined) next.headwearPerspective = override.headwearPerspective;
   if (override.blinkMode === null) delete next.blinkMode;
   else if (override.blinkMode !== undefined) next.blinkMode = override.blinkMode;
+  if (override.flexibleParts !== undefined) next.flexibleParts = clone(override.flexibleParts);
+  if (override.rigidRegions !== undefined) next.rigidRegions = clone(override.rigidRegions);
+  if (override.hairGravity !== undefined) next.hairGravity = override.hairGravity;
   if (override.headPoseMode === null) delete next.headPoseMode;
   else if (override.headPoseMode !== undefined) next.headPoseMode = override.headPoseMode;
   if (override.clipLayerId === null) delete next.clipLayerId;

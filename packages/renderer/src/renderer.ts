@@ -1,4 +1,4 @@
-import { authoredRenderFrame, createDeformationFrameContext, deformedAuthoredPoints, deformedAuthoredPointsForPreview, normalizedBlendMode, type AuthoredRenderFrameReuse, type LayerBinding, type MotionState, type Point, type PuppetLoomProject, type RuntimeControlSnapshot } from "@puppetloom/core/browser";
+import { captureDrawPasses, authoredRenderFrame, createDeformationFrameContext, deformedAuthoredPoints, deformedAuthoredPointsForPreview, normalizedBlendMode, type AuthoredRenderFrameReuse, type LayerBinding, type MotionState, type Point, type PuppetLoomProject, type RuntimeControlSnapshot } from "@puppetloom/core/browser";
 import { CalmMotionController } from "./motion.js";
 import type { PointerLookTarget } from "./pointer.js";
 
@@ -400,7 +400,7 @@ export class PuppetRenderer {
     gl.enableVertexAttribArray(positionLocation);
     gl.enableVertexAttribArray(uvLocation);
 
-    const drawLayer = (layer: LayerBinding, points: ReturnType<typeof deformedAuthoredPoints>, opacity: number, alphaThreshold = 0): void => {
+    const drawLayer = (layer: LayerBinding, points: ReturnType<typeof deformedAuthoredPoints>, opacity: number, alphaThreshold = 0, ranges?: { start:number; count:number }[]): void => {
       const resource = this.resources.get(layer.id);
       if (!resource) return;
       if (resource.positions.length !== points.length * 2) {
@@ -437,7 +437,9 @@ export class PuppetRenderer {
       gl.uniform1f(opacityLocation, opacity);
       gl.uniform1f(alphaThresholdLocation, alphaThreshold);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, resource.indexBuffer);
-      gl.drawElements(gl.TRIANGLES, resource.indexCount, gl.UNSIGNED_SHORT, 0);
+      if (ranges) {
+        for (const {start,count} of ranges) gl.drawElements(gl.TRIANGLES,count,gl.UNSIGNED_SHORT,start*Uint16Array.BYTES_PER_ELEMENT);
+      } else gl.drawElements(gl.TRIANGLES, resource.indexCount, gl.UNSIGNED_SHORT, 0);
     };
 
     const frame = authoredRenderFrame(this.project, state, this.authoredFrameReuse);
@@ -478,9 +480,10 @@ export class PuppetRenderer {
       });
       return points;
     };
-    for (const entry of frame.layers) {
+    const alpha=(l:LayerBinding)=>frame.layers.find(entry=>entry.layer===l)?.opacity??0;
+    for (const { entry,ranges,points:posed,opacity } of captureDrawPasses(this.project,frame.state,frame.layers,pointsFor,alpha)) {
       const { layer } = entry;
-      const points = pointsFor(layer);
+      const points = posed ?? pointsFor(layer);
       const clipLayer = layer.clipLayerId ? this.project.layers.find((candidate) => candidate.id === layer.clipLayerId) : undefined;
       if (clipLayer) {
         gl.enable(gl.STENCIL_TEST);
@@ -500,7 +503,7 @@ export class PuppetRenderer {
 
       gl.enable(gl.BLEND);
       applyBlendMode(gl, layer.blendMode);
-      drawLayer(layer, points, entry.opacity);
+      drawLayer(layer, points, opacity ?? entry.opacity, 0, ranges);
 
       if (clipLayer) {
         gl.disable(gl.STENCIL_TEST);

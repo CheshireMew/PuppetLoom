@@ -1,3 +1,4 @@
+import { fork } from "node:child_process";
 import { resolve } from "node:path";
 import {
   buildCubismExportPlan,
@@ -20,6 +21,29 @@ import { connectCubism, defaultCubismTokenFile, openCubismViewer, print, run } f
 
 export function registerCubismCommands(program: Command): void {
   const cubism = program.command("cubism").description("直接导出 CMO3/MOC3，或连接 Cubism Editor 同步与验证工程");
+
+  cubism.command("compare-motion").description("使用本机 Web Core 与 Pixi Cubism 物理宿主对照源修订的同一段运动")
+    .requiredOption("--project <dir>", "源项目").requiredOption("--export <dir>", "PuppetLoom 原生导出目录")
+    .requiredOption("--layer <id>", "图层 ID").option("--clip <name>", "实时输入 blink、turn、tilt、stop、speech、full")
+    .option("--motion <id>", "读取导出记录中的原生 Motion3，和 --clip 二选一")
+    .option("--dynamics-mode <mode>", "通用程序化运动模式 auto、live、baked、off")
+    .option("--hair-mode <mode>", "auto、live（运行同目录的 driver.mjs）、baked（动作曲线）、off（关闭发束驱动）", "auto")
+    .option("--preview-physics", "保留原 MOC3，在内存中测试新版物理映射，不覆盖导出物")
+    .option("--core <path>", "live2dcubismcore.min.js").option("--framework <path>", "pixi-live2d-display/dist/cubism4.js")
+    .option("--json","输出 JSON")
+    .action(async (options:{json?:boolean})=>run(async()=>{
+      const report=await new Promise<unknown>((done,reject)=>{
+        const child=fork(new URL("../../../../scripts/lib/cubism-motion.mjs",import.meta.url),[],{silent:true,execArgv:[]});
+        let error="";
+        child.stdout?.resume();
+        child.stderr?.on("data",data=>{error=(error+data).slice(-1000);});
+        child.once("error",reject);
+        child.once("message",({result,error}:{result?:unknown;error?:string})=>error?reject(Error(error)):done(result));
+        child.once("exit",code=>reject(Error(error || "Cubism 物理对照进程退出 "+code)));
+        child.send(options);
+      });
+      print(report,options);
+    },options));
 
   cubism.command("export").description("直接导出当前项目的可编辑 cmo3 和 moc3 运行时文件族")
     .requiredOption("--project <directory>", "项目目录")

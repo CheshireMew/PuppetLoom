@@ -357,7 +357,7 @@ function Viewer({ projectDirectory, revision, output = false }: { projectDirecto
         microphoneStarting: t("microphoneStarting"),
         microphoneActive: t("microphoneActive"),
         microphoneStopped: t("microphoneStopped")
-      });
+      }, !!project?.runtime.features.visemes || !!project?.layers.some(layer => layer.mouthVariant === "slight"));
       microphoneInput.current = input;
     } catch (cause) {
       setMicrophoneStatus({ state: "error", message: t("microphoneStartFailed", { error: messageOf(cause) }) });

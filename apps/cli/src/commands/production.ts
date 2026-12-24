@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
   finalizeSourceReview,
+  readySourceCandidate,
   applyProductionConfiguration,
   analyzeCrossProjectImprovements,
   inspectProductionConfiguration,
@@ -90,12 +91,13 @@ export function registerProductionCommands(program: Command): void {
     .requiredOption("--reference <image>", "单张原画")
     .requiredOption("--output <new-task-directory>", "新的素材任务目录")
     .option("--name <name>", "角色名称")
+    .option("--plan <file>", "按动作列出的拆件、连接和补全要求 JSON")
     .option("--provider <provider>", "see-through-official 或 external", "see-through-official")
     .option("--json", "输出 JSON")
-    .action(async (options: { reference: string; output: string; name?: string; provider: string; json?: boolean }) => {
+    .action(async (options: { reference: string; output: string; name?: string; plan?: string; provider: string; json?: boolean }) => {
       await run(async () => {
         if (options.provider !== "see-through-official" && options.provider !== "external") throw new PuppetLoomError("INVALID_INPUT", "provider 必须是 see-through-official 或 external。" );
-        print(await prepareSourceTask({ reference: resolve(options.reference), output: resolve(options.output), ...(options.name ? { name: options.name } : {}), provider: options.provider }), options);
+        print(await prepareSourceTask({ reference: resolve(options.reference), output: resolve(options.output), ...(options.name ? { name: options.name } : {}), provider: options.provider, ...(options.plan ? {plan: JSON.parse(await readFile(resolve(options.plan),"utf8"))} : {}) }), options);
       }, options);
     });
 
@@ -104,15 +106,21 @@ export function registerProductionCommands(program: Command): void {
     .description("保存一版候选 PSD，并生成原画对比、三种背景、逐图层和结构证据")
     .requiredOption("--task <task-directory>", "素材任务目录")
     .requiredOption("--psd <candidate.psd>", "待复核的分层 PSD")
+    .option("--repair <file>", "仅允许局部修改的上一版序号、图层和画布矩形 JSON")
     .option("--json", "输出 JSON")
-    .action(async (options: { task: string; psd: string; json?: boolean }) => {
+    .action(async (options: { task: string; psd: string; repair?: string; json?: boolean }) => {
       await run(async () => {
-        const result = await reviewSourceCandidate({ task: resolve(options.task), psd: resolve(options.psd) });
+        const result = await reviewSourceCandidate({ task: resolve(options.task), psd: resolve(options.psd), ...(options.repair ? {repair: JSON.parse(await readFile(resolve(options.repair),"utf8"))} : {}) });
         print(result, options);
         if (result.blockers.length > 0) process.exitCode = 4;
       }, options);
     });
 
+  source.command("ready").description("复核已通过候选的实际内容并返回准确路径")
+    .requiredOption("--task <directory>", "素材任务目录").requiredOption("--review <number>", "复核序号")
+    .option("--json", "输出 JSON")
+    .action(async (options: {task:string;review:string;json?:boolean}) => run(async () =>
+      print(await readySourceCandidate(resolve(options.task), positiveInteger(options.review,"review")),options),options));
   source
     .command("finalize")
     .description("记录准确候选版本的人工目视结论；不删除或覆盖旧候选")

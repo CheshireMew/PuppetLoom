@@ -25,7 +25,7 @@ async function fingerprint(root, paths) {
 }
 
 export async function cliSourceIdentity(root) {
-  const paths = ["package.json", "package-lock.json", "tsconfig.base.json", "scripts/build-cli.mjs", "scripts/lib/cli-build-identity.mjs", "scripts/lib/cli-build-identity.d.mts"];
+  const paths = ["package.json", "package-lock.json", "tsconfig.base.json", "scripts/build-cli.mjs", "scripts/recognize-phonemes.py", "scripts/lib/cli-build-identity.mjs", "scripts/lib/cli-build-identity.d.mts", "scripts/lib/rig-probe.mjs", "scripts/lib/rig-measurements.mjs", "scripts/lib/rig-probe.d.mts", "scripts/lib/cubism-motion.mjs"];
   for (const pkg of cliBuildPackages) paths.push(`${pkg}/package.json`, `${pkg}/tsconfig.json`, ...await files(root, `${pkg}/src`));
   const hashes = await fingerprint(root, paths);
   return { hashes, sha256: digest(JSON.stringify(hashes)) };

@@ -1,0 +1,53 @@
+{
+  "baseRevision": 12,
+  "layers": [
+    {
+      "layerId": "layer-005-bottomwear-back",
+      "parts": [
+        {
+          "id": "train",
+          "driver": "body-sway",
+          "root": {
+            "x": 0.509765625,
+            "y": 0.41484375
+          },
+          "tip": {
+            "x": 0.5078125,
+            "y": 0.67578125
+          },
+          "mode": "bend",
+          "inertiaDegrees": 4,
+          "gravity": 0.3,
+          "hold": 0.18,
+          "maxDegrees": 12,
+          "response": 7,
+          "damping": 0.78
+        }
+      ]
+    },
+    {
+      "layerId": "layer-010-bottomwear-front",
+      "parts": [
+        {
+          "id": "overdress",
+          "driver": "body-sway",
+          "root": {
+            "x": 0.50828125,
+            "y": 0.405859375
+          },
+          "tip": {
+            "x": 0.50546875,
+            "y": 0.59765625
+          },
+          "mode": "bend",
+          "inertiaDegrees": 3.1,
+          "gravity": 0.25,
+          "hold": 0.22,
+          "maxDegrees": 12,
+          "response": 7,
+          "damping": 0.78
+        }
+      ]
+    }
+  ]
+}

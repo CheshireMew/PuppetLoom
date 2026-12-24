@@ -66,7 +66,7 @@ function barycentric(point: Point, a: Point, b: Point, c: Point): [number, numbe
   return weights?.every((weight) => weight >= -1e-7) ? weights : undefined;
 }
 
-function sampleLocation(mesh: MeshBinding, uv: Point): BarycentricSample {
+export function sampleLocation(mesh: MeshBinding, uv: Point): BarycentricSample {
   let closest: BarycentricSample | undefined;
   let closestTriangle: { indices: [number, number, number]; vertices: [Point, Point, Point] } | undefined;
   let closestDistance = Number.POSITIVE_INFINITY;

@@ -8,7 +8,9 @@ import { loadCalibration, loadCalibrationDraft, loadProject } from "./project.js
 import { authoringPreviewState, renderProjectSuiteFromProject } from "./render-suite.js";
 import { validatePose } from "./safety.js";
 import { renderProjectDirectoryPosePng } from "./offline-render.js";
-import { deformedPoints, neutralMotionState } from "./deform.js";
+import { createDeformationFrameContext, deformedAuthoredPoints, deformedPoints, neutralMotionState } from "./deform.js";
+import { evaluateLayerAuthoring } from "./model.js";
+import type { FlexMeasurement } from "./flex.js";
 import { featureGatedMotionState } from "./render-contract.js";
 import { PuppetLoomError } from "./errors.js";
 import type { AuthoringPatch, AuthoringPreview, GeometryTransform, PuppetLoomProject, Point, RenderFocusScope } from "./types.js";
@@ -44,7 +46,13 @@ export function validateAuthoringPreview(project: PuppetLoomProject, preview: Au
     }
     return false;
   });
-  return { ...validation, score: Math.max(0, 1 - issues.reduce((n, i) => n + (i.severity === 'error' ? .28 : .08), 0)), issues, passed: !issues.some(i => i.severity === 'error') };
+  const flex: Array<FlexMeasurement & {layerId: string}> = [];
+  for (const layer of project.layers.filter(l => l.flexibleParts?.length || l.hairGravity)) {
+    const frame = createDeformationFrameContext(project, state);
+    frame.observeFlex = result => flex.push({ layerId: layer.id, ...result });
+    deformedAuthoredPoints(project, layer, evaluateLayerAuthoring(project, layer, state).points, state, frame);
+  }
+  return { ...validation, flex, score: Math.max(0, 1 - issues.reduce((n, i) => n + (i.severity === 'error' ? .28 : .08), 0)), issues, passed: !issues.some(i => i.severity === 'error') };
 }
 
 /** Original artwork and mesh share an explicit full-canvas coordinate map; no inferred anatomy is approved here. */

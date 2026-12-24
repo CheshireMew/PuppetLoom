@@ -1,4 +1,4 @@
-import { deformedPoints, neutralMotionState } from "./deform.js";
+import { deformedPoints, openEyeState, neutralMotionState } from "./deform.js";
 import { clamp, rectCenter, rectUnion } from "./math.js";
 import type {
   LayerBinding,
@@ -26,7 +26,8 @@ export const safetyPoses: Array<{ id: string; yaw: number; pitch: number; roll: 
   { id: "corner-left-up", yaw: -0.7, pitch: -0.55, roll: -0.25 },
   { id: "corner-right-up", yaw: 0.7, pitch: -0.55, roll: 0.25 },
   { id: "corner-left-down", yaw: -0.7, pitch: 0.55, roll: 0.25 },
-  { id: "corner-right-down", yaw: 0.7, pitch: 0.55, roll: -0.25 }
+  { id: "corner-right-down", yaw: 0.7, pitch: 0.55, roll: -0.25 },
+  ...[-1,1].flatMap(yaw=>[-1,1].map(pitch=>({id:`full-${yaw}-${pitch}`,yaw,pitch,roll:0})))
 ];
 
 export function safetyPoseState(yaw: number, pitch: number, roll: number): MotionState {
@@ -129,7 +130,10 @@ function relationshipIssues(project: PuppetLoomProject, state: MotionState): Val
   }
 
   for (const iris of project.layers.filter((layer) => layer.role === "iris" && layer.clipLayerId)) {
-    const eye = iris.clipLayerId ? currentRects.get(iris.clipLayerId) : undefined;
+    const blink=iris.side==="left"?state.blinkLeft??state.blink:state.blinkRight??state.blink;
+    const white=blink&&iris.blinkMode!=="geometry"?project.layers.find(l=>l.id===iris.clipLayerId&&l.role==="eyeWhite"):undefined;
+    const eye=white?pointsRect(deformedPoints(project,white,openEyeState(project,state))):
+      iris.clipLayerId?currentRects.get(iris.clipLayerId):undefined;
     const irisRect = currentRects.get(iris.id);
     if (!eye || !irisRect) continue;
     const paddingX = eye.width * 0.16;
@@ -259,7 +263,24 @@ export function applySafetyLimits(input: PuppetLoomProject): PuppetLoomProject {
   const scales = [1, 0.85, 0.7, 0.55, 0.4, 0.25];
   const originalEnvelope = input.runtime.envelope;
   const existingScale = clamp(input.quality.safetyScale, 0, 1);
-  for (const scale of scales) {
+  const full=validateProjectPoses(input);
+  const failed=full.filter(p=>!p.passed);
+  if(!failed.length)return {...input,quality:qualityFrom(input,full,existingScale)};
+  // Preserve unrelated movement when just one axis triggers a failure.
+  const axes: Array<keyof MotionEnvelope>=["headPitch","headYaw","headRollDegrees","gazeX","gazeY","bodyRollDegrees","bodySway"];
+  const relevant=axes.filter(axis=>failed.every(p=>axis==="headPitch"||axis==="gazeY"?p.headPitch!==0:
+    axis==="headRollDegrees"?p.headRoll!==0:axis==="bodyRollDegrees"?p.headYaw!==0||p.headRoll!==0:p.headYaw!==0));
+  for(const scale of scales.slice(1)) for(const axis of relevant) {
+    if(!originalEnvelope[axis])continue;
+    const envelope={...originalEnvelope,[axis]:originalEnvelope[axis]*scale};
+    const project={...input,runtime:{...input.runtime,envelope}};
+    if(failed.some(p=>{const s=safetyPoses.find(s=>s.id===p.id)!;
+      return !validatePose(project,p.id,safetyPoseState(s.yaw,s.pitch,s.roll)).passed;}))continue;
+    const poses=validateProjectPoses(project);
+    if(poses.every(p=>p.passed))return {...project,quality:qualityFrom(project,poses,existingScale),
+      disabledReasons:[...project.disabledReasons,`安全限制仅作用于 ${axis}，保留 ${Math.round(scale*100)}%。`]};
+  }
+  for (const scale of scales.slice(1)) {
     const project = { ...input, runtime: { ...input.runtime, envelope: scaleEnvelope(originalEnvelope, scale) } };
     const poses = validateProjectPoses(project);
     if (poses.every((pose) => pose.passed)) return { ...project, quality: qualityFrom(project, poses, existingScale * scale) };

@@ -1,4 +1,6 @@
 import { parsePuppetLoomProject } from "./project-format.js";
+import { defaultHairGravity, flexOutput, flexSpring, prepareFlex } from "./flex.js";
+import { flexiblePartSchema, rigidRegionsSchema } from "./schema.js";
 import { transformKeyform } from "./geometry-edit.js";
 import { sampleBindingKeyform } from "./model.js";
 import type {
@@ -93,7 +95,14 @@ export function applyAuthoringOperations(project: PuppetLoomProject, operations:
     }
     if (operation.op === "remove-parameter") {
       requireExisting(next.model.parameters, operation.id, "参数");
-      const hasDependencies = next.model.bindings.some((binding) => binding.parameterIds.includes(operation.id))
+      const skirt = next.model.skirtPhysics;
+      const parts = next.model.partPhysics;
+      const hasDependencies = next.model.captureRig?.responses.some(r => r.parameter === operation.id)
+        || parts?.responses.some(r => r.parameter === operation.id || r.inputs.some(v => "parameter" in v && v.parameter === operation.id))
+        || parts?.contacts.some(c => c.x === operation.id || c.y === operation.id)
+        || skirt?.inputs.some(input => "parameter" in input && input.parameter === operation.id)
+        || skirt?.outputs.some(output => output.parameter === operation.id)
+        || next.model.bindings.some((binding) => binding.parameterIds.includes(operation.id))
         || next.model.expressions.some((expression) => operation.id in expression.parameters)
         || next.model.physics.some((physics) => physics.inputParameterId === operation.id || physics.outputParameterId === operation.id)
         || next.model.behaviors.some((behavior) => behavior.tracks.some((track) => track.target.kind === "parameter" && track.target.id === operation.id));
@@ -102,6 +111,18 @@ export function applyAuthoringOperations(project: PuppetLoomProject, operations:
       if (operation.cascade) {
         next.model.bindings = next.model.bindings.filter((binding) => !binding.parameterIds.includes(operation.id));
         for (const expression of next.model.expressions) delete expression.parameters[operation.id];
+        if (next.model.captureRig) next.model.captureRig.responses = next.model.captureRig.responses.filter(r => r.parameter !== operation.id);
+        if (parts) {
+          parts.contacts = parts.contacts.filter(c => c.x !== operation.id && c.y !== operation.id);
+          for (const r of parts.responses) r.inputs = r.inputs.filter(s => !("parameter" in s) || s.parameter !== operation.id);
+          parts.responses = parts.responses.filter(r => r.inputs.length && r.parameter !== operation.id);
+          if (!parts.responses.length && !parts.contacts.length && !parts.attachments?.length) delete next.model.partPhysics;
+        }
+        if (skirt) {
+          skirt.inputs = skirt.inputs.filter(input => !("parameter" in input) || input.parameter !== operation.id);
+          skirt.outputs = skirt.outputs.filter(output => output.parameter !== operation.id);
+          if (!skirt.inputs.length || !skirt.outputs.length) delete next.model.skirtPhysics;
+        }
         next.model.physics = next.model.physics.filter((physics) => physics.inputParameterId !== operation.id && physics.outputParameterId !== operation.id);
         next.model.behaviors = next.model.behaviors.flatMap((behavior) => {
           const tracks = behavior.tracks.filter((track) => track.target.kind !== "parameter" || track.target.id !== operation.id);
@@ -126,6 +147,69 @@ export function applyAuthoringOperations(project: PuppetLoomProject, operations:
       next.model.deformers = next.model.deformers.filter((deformer) => !removedIds.has(deformer.id));
       next.model.bindings = next.model.bindings.filter((binding) => binding.target.kind !== "deformer" || !removedIds.has(binding.target.id));
       for (const layer of next.layers) if (layer.deformerId && removedIds.has(layer.deformerId)) delete layer.deformerId;
+      continue;
+    }
+    if (operation.op === "set-part-physics") {
+      if (operation.rig) next.model.partPhysics = clone(operation.rig);
+      else delete next.model.partPhysics;
+      continue;
+    }
+    if (operation.op === "set-skirt-physics") {
+      if (operation.rig) next.model.skirtPhysics = clone(operation.rig);
+      else delete next.model.skirtPhysics;
+      continue;
+    }
+    if (operation.op === "set-capture-rig") {
+      if (operation.rig) next.model.captureRig = clone(operation.rig);
+      else delete next.model.captureRig;
+      continue;
+    }
+    if (operation.op === "set-rigid-regions") {
+      const layer = requireExisting(next.layers, operation.layerId, "图层");
+      if (layer.locked) throw new Error("图层已锁定：" + layer.id);
+      layer.rigidRegions = rigidRegionsSchema.parse(operation.regions);
+      continue;
+    }
+    if (operation.op === "set-hair-gravity" || operation.op === "set-flexible-parts") {
+      const layer = requireExisting(next.layers, operation.layerId, "图层");
+      if (layer.locked) throw new Error("图层已锁定：" + layer.id);
+      if (operation.op === "set-hair-gravity") {
+        if (!defaultHairGravity(layer)) throw new Error("头发重力只用于头发；其它图层请设置柔性部件。");
+        layer.hairGravity = operation.strength;
+        continue;
+      }
+      const parts = operation.parts.map(p => flexiblePartSchema.parse(p) as typeof p);
+      const managed = new Set(layer.flexibleParts?.filter(p => p.inertiaDegrees !== 0).map(p => p.id));
+      for (const id of managed) {
+        if (parts.some(p => p.id === id && p.inertiaDegrees !== 0)) continue;
+        next.model.physics = next.model.physics.filter(g => g.id !== flexSpring(id));
+        next.model.parameters = next.model.parameters.filter(p => p.id !== flexOutput(id));
+      }
+      for (const part of parts) {
+        if (!part.inertiaDegrees) continue;
+        const id = flexOutput(part.id);
+        const driver = next.model.parameters.find(p => p.semantic === part.driver);
+        if (!driver || driver.default !== 0 || driver.min !== -1 || driver.max !== 1) throw new Error("柔性驱动需要 -1 至 1 的中立参数：" + part.driver);
+        if (!managed.has(part.id) && (next.model.parameters.some(p => p.id === id) || next.model.physics.some(g => g.id === flexSpring(part.id))))
+          throw new Error("柔性部件参数已被占用：" + id);
+        upsertById<ModelParameter>(next.model.parameters, { id, name: part.id + " Follow", group: "Flex", kind: "continuous", min: -1, default: 0, max: 1 });
+        upsertById(next.model.physics, { id: flexSpring(part.id), name: part.id, inputParameterId: driver.id,
+          outputParameterId: id, inputScale: 1, outputScale: 1, response: part.response, damping: part.damping });
+      }
+      layer.flexibleParts = parts;
+      for (const axis of prepareFlex({ ...layer }, next.canvas).axes) {
+        const {part}=axis;
+        const {width,height}=next.canvas;
+        const length=Math.hypot((part.tip.x-part.root.x)*width,(part.tip.y-part.root.y)*height);
+        if (!axis.weights.some((w,i) => {
+          const p=layer.mesh.points[i]!, dx=(p.x-part.root.x)*width, dy=(p.y-part.root.y)*height;
+          const sample=axis.spine?.samples[i],lengths=axis.spine?.lengths;
+          const free=sample&&lengths?
+            lengths[sample.segment]!*(1-sample.t)+lengths[sample.segment+1]!*sample.t>part.hold:
+            part.mode==="hinge" ? Math.hypot(dx,dy)>1e-5 : dx*axis.x+dy*axis.y>length*part.hold;
+          return free && w>0 && (layer.mesh.influences?.pin?.[i] ?? 0)<1;
+        })) throw new Error("柔性轴没有覆盖可移动顶点：" + part.id);
+      }
       continue;
     }
     if (operation.op === "set-layer-head-pose") {
@@ -253,6 +337,16 @@ export function buildAuthoringAudit(patch: AuthoringPatch, before: PuppetLoomPro
   after = parsePuppetLoomProject(after);
   const explicit = patch.previews ?? [];
   const inferred = explicit.length > 0 ? [] : patch.operations.flatMap((operation, index) => {
+    if (operation.op === "set-rigid-regions" || operation.op === "set-flexible-parts" || operation.op === "set-hair-gravity") {
+      const layer = after.layers.find(l => l.id === operation.layerId)!;
+      const axes = new Set<string>([layer.parentGroup === "body" ? "body-roll" : "head-roll"]);
+      for (const part of layer.flexibleParts ?? []) axes.add(part.driver);
+      return after.model.parameters.filter(p => p.semantic && axes.has(p.semantic)).flatMap(p =>
+        [-1, 1].map((value,j) => ({
+          id: previewId("flex-" + index + "-" + p.id + "-" + j), label: layer.sourceName + " " + p.name + " " + value,
+          parameters: { [p.id]: value, ...Object.fromEntries((layer.flexibleParts ?? []).filter(part => part.inertiaDegrees && p.semantic === part.driver).map(part => [flexOutput(part.id), 0])) }
+        })));
+    }
     if (operation.op === "transform-keyform") {
       const binding = after.model.bindings.find((candidate) => candidate.id === operation.bindingId)!;
       return [{ id: previewId(`op-${index + 1}-${binding.id}`), label: `${binding.id} · ${operation.values.join(", ")}`, parameters: Object.fromEntries(binding.parameterIds.map((id, axis) => [id, operation.values[axis]!])) }];
@@ -297,6 +391,21 @@ export function buildAuthoringAudit(patch: AuthoringPatch, before: PuppetLoomPro
   const content = (value: unknown) => JSON.stringify(value, (_key, item: unknown) =>
     item && typeof item === "object" && !Array.isArray(item)
       ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
+  if (content(before.model.captureRig)!==content(after.model.captureRig)) {
+    changes.push({collection:"captureRig",id:"captureRig",
+      kind:!before.model.captureRig ? "added" : !after.model.captureRig ? "removed" : "updated",
+      fields:(["chains","responses","hems","travel"] as const).filter(k=>content(before.model.captureRig?.[k])!==content(after.model.captureRig?.[k]))});
+  }
+  if (content(before.model.partPhysics) !== content(after.model.partPhysics)) {
+    changes.push({ collection: "partPhysics", id: "partPhysics",
+      kind: !before.model.partPhysics ? "added" : !after.model.partPhysics ? "removed" : "updated",
+      fields: (["responses","contacts","attachments","layers"] as const).filter(k => content(before.model.partPhysics?.[k]) !== content(after.model.partPhysics?.[k])) });
+  }
+  if (content(before.model.skirtPhysics) !== content(after.model.skirtPhysics)) {
+    changes.push({ collection: "skirtPhysics", id: "skirtPhysics",
+      kind: !before.model.skirtPhysics ? "added" : !after.model.skirtPhysics ? "removed" : "updated",
+      fields: (["inputs","outputs","frequency","damping"] as const).filter(k => content(before.model.skirtPhysics?.[k]) !== content(after.model.skirtPhysics?.[k])) });
+  }
   for (const collection of ["parameters", "deformers", "bindings", "expressions", "physics", "behaviors", "layers"] as const) {
     const oldValues = collection === "layers" ? before.layers : before.model[collection];
     const newValues = collection === "layers" ? after.layers : after.model[collection];
@@ -318,6 +427,9 @@ export function authoringLayerOverrides(before: PuppetLoomProject, after: Puppet
     if (!previous) return [];
     const override: LayerCalibrationOverride = {};
     if (previous.deformerId !== layer.deformerId) override.deformerId = layer.deformerId ?? null;
+    if (JSON.stringify(previous.flexibleParts) !== JSON.stringify(layer.flexibleParts)) override.flexibleParts = layer.flexibleParts ?? [];
+    if (JSON.stringify(previous.rigidRegions) !== JSON.stringify(layer.rigidRegions)) override.rigidRegions = layer.rigidRegions ?? [];
+    if (previous.hairGravity !== layer.hairGravity) override.hairGravity = layer.hairGravity ?? 0;
     if (previous.headPoseMode !== layer.headPoseMode) override.headPoseMode = layer.headPoseMode ?? null;
     if (previous.order !== layer.order) override.order = layer.order;
     return Object.keys(override).length > 0 ? [[layer.id, override]] : [];
@@ -333,6 +445,10 @@ export function authoringSummary(project: PuppetLoomProject, revision: number): 
   expressions: ModelExpression[];
   physics: PuppetLoomProject["model"]["physics"];
   behaviors: PuppetLoomProject["model"]["behaviors"];
+  captureRig?: PuppetLoomProject["model"]["captureRig"];
+  skirtPhysics?: PuppetLoomProject["model"]["skirtPhysics"];
+  partPhysics?: PuppetLoomProject["model"]["partPhysics"];
+  flexibleLayers: Array<{ layerId: string; hairGravity: number; parts: NonNullable<PuppetLoomProject["layers"][number]["flexibleParts"]> }>;
   layerAttachments: Array<{ layerId: string; deformerId: string }>;
   layerOrder: Array<{ layerId: string; role: string; order: number }>;
 } {
@@ -345,6 +461,11 @@ export function authoringSummary(project: PuppetLoomProject, revision: number): 
     expressions: project.model.expressions,
     physics: project.model.physics,
     behaviors: project.model.behaviors,
+    ...(project.model.captureRig ? { captureRig: project.model.captureRig } : {}),
+    ...(project.model.skirtPhysics ? { skirtPhysics: project.model.skirtPhysics } : {}),
+    ...(project.model.partPhysics ? { partPhysics: project.model.partPhysics } : {}),
+    flexibleLayers: project.layers.filter(l => l.hairGravity !== undefined || l.flexibleParts?.length)
+      .map(l => ({ layerId: l.id, hairGravity: l.hairGravity ?? 0, parts: l.flexibleParts ?? [] })),
     layerAttachments: project.layers.flatMap((layer) => layer.deformerId ? [{ layerId: layer.id, deformerId: layer.deformerId }] : []),
     layerOrder: project.layers.map((layer) => ({ layerId: layer.id, role: layer.role, order: layer.order })).sort((left, right) => left.order - right.order)
   };

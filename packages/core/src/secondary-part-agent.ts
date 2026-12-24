@@ -621,8 +621,11 @@ function operationId(operation: AuthoringOperation): string {
   if (operation.op === "upsert-deformer") return operation.deformer.id;
   if (operation.op === "upsert-expression") return operation.expression.id;
   if (operation.op === "upsert-behavior") return operation.behavior.id;
-  if (operation.op === "set-layer-deformer" || operation.op === "set-layer-head-pose") return operation.layerId;
+  if (operation.op === "set-rigid-regions" || operation.op === "set-layer-deformer" || operation.op === "set-layer-head-pose" || operation.op === "set-flexible-parts" || operation.op === "set-hair-gravity") return operation.layerId;
   if (operation.op === "move-layer") return operation.layerId;
+  if (operation.op === "set-capture-rig") return "captureRig";
+  if (operation.op === "set-skirt-physics") return "skirtPhysics";
+  if (operation.op === "set-part-physics") return "partPhysics";
   return operation.id;
 }
 

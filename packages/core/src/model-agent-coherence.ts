@@ -1,3 +1,4 @@
+import { waistSeams } from "./clothing-geometry.js";
 import { createHash } from "node:crypto";
 import { deformedPoints, neutralMotionState } from "./deform.js";
 import type { ModelAgentCheck, ModelAgentPart } from "./agent.js";
@@ -126,29 +127,31 @@ function headChainCheck(project: PuppetLoomProject): ModelAgentCheck {
   };
 }
 
-function edgeAnchor(project: PuppetLoomProject, layer: LayerBinding, state: MotionState, edge: "top" | "bottom"): Point {
-  const points = deformedPoints(project, layer, state);
-  const ordered = [...points].sort((left, right) => edge === "top" ? left.y - right.y : right.y - left.y);
-  return centroid(ordered.slice(0, Math.max(3, Math.ceil(ordered.length * 0.16))));
-}
-
-function waistCheck(project: PuppetLoomProject): ModelAgentCheck {
-  const top = project.layers.find((layer) => layer.role === "topWear");
-  const skirt = project.layers.find((layer) => layer.role === "bottomWear");
-  if (!top || !skirt) return { id: "waist-connection", label: "上下装腰线连接", passed: true, details: { skipped: true, reason: "项目没有同时识别到上衣和裙装。" } };
-  const neutral = { ...neutralMotionState };
-  const baseTop = edgeAnchor(project, top, neutral, "bottom");
-  const baseSkirt = edgeAnchor(project, skirt, neutral, "top");
-  let maximumRelativeSlide = 0;
-  for (const bodySway of [-0.55, 0.55]) {
-    const sample = { ...neutralMotionState, bodySway, bodyRoll: bodySway * 0.5, clothX: -bodySway * 0.025 };
-    const movedTop = edgeAnchor(project, top, sample, "bottom");
-    const movedSkirt = edgeAnchor(project, skirt, sample, "top");
-    const relativeX = (movedSkirt.x - movedTop.x) - (baseSkirt.x - baseTop.x);
-    const relativeY = (movedSkirt.y - movedTop.y) - (baseSkirt.y - baseTop.y);
-    maximumRelativeSlide = Math.max(maximumRelativeSlide, Math.hypot(relativeX, relativeY));
-  }
-  return { id: "waist-connection", label: "上下装腰线连接", passed: maximumRelativeSlide <= 0.035, details: { maximumRelativeSlide: rounded(maximumRelativeSlide), allowedRelativeSlide: 0.035 } };
+function waistCheck(project:PuppetLoomProject):ModelAgentCheck {
+  const seams=waistSeams(project.layers);
+  const pairs=seams.map(({top,skirt,left,right,y})=>{
+    const anchors=[.15,.5,.85].map(t=>{
+      const x=left+(right-left)*t;
+      const sample=(l:LayerBinding)=>l.mesh.points.map((p,i)=>({i,d:Math.hypot(p.x-x,p.y-y)}))
+        .sort((a,b)=>a.d-b.d).slice(0,3).map(v=>v.i);
+      return {top:sample(top),skirt:sample(skirt)};
+    });
+    const offsets=(state:MotionState)=>{
+      const a=deformedPoints(project,top,state),b=deformedPoints(project,skirt,state);
+      return anchors.map(ids=>{
+        const p=centroid(ids.top.map(i=>a[i]!)),q=centroid(ids.skirt.map(i=>b[i]!));
+        return {x:q.x-p.x,y:q.y-p.y};
+      });
+    };
+    const initial=offsets({...neutralMotionState});
+    const maximumRelativeSlide=Math.max(...[-.55,.55].flatMap(bodySway=>
+      offsets({...neutralMotionState,bodySway,bodyRoll:bodySway*.5,clothX:-bodySway*.025,breath:1})
+        .map((p,i)=>Math.hypot(p.x-initial[i]!.x,p.y-initial[i]!.y))));
+    return {top:top.id,skirt:skirt.id,maximumRelativeSlide};
+  });
+  const maximumRelativeSlide=Math.max(0,...pairs.map(p=>p.maximumRelativeSlide));
+  return {id:"waist-connection",label:"上下装腰线连接",passed:maximumRelativeSlide<=.035,
+    details:{pairCount:pairs.length,...Object.fromEntries(pairs.map(p=>[p.top+"/"+p.skirt,rounded(p.maximumRelativeSlide)])),skipped:!pairs.length,maximumRelativeSlide:rounded(maximumRelativeSlide),allowedRelativeSlide:.035}};
 }
 
 function tailRootCheck(project: PuppetLoomProject): ModelAgentCheck {

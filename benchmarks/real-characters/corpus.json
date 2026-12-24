@@ -2,6 +2,120 @@
   "$schema": "./manifest.schema.json",
   "version": 1,
   "name": "PuppetLoom 真实角色基准库",
-  "description": "真实分层角色素材到位后在这里登记；项目文件保留在各自授权的位置。",
-  "characters": []
+  "description": "仅在本机按修订读取，素材不随清单分发。",
+  "characters": [
+    {
+      "id": "gothic-catgirl-live2d",
+      "label": "哥特猫娘",
+      "project": "../../workspace/gothic-catgirl-live2d",
+      "revision": 21,
+      "materialUse": "local-benchmark-only",
+      "tags": [
+        "cat-ears",
+        "pendant"
+      ],
+      "expected": {
+        "requiredRoles": [
+          "face",
+          "frontHair",
+          "topWear",
+          "bottomWear",
+          "ear"
+        ],
+        "minSafetyScale": 1,
+        "minPoseValidationCount": 17,
+        "requiredExpressionIds": [
+          "agent-eyes-closed"
+        ],
+        "requiredBehaviorIds": [
+          "action-double-blink",
+          "action-ear-flick"
+        ]
+      }
+    },
+    {
+      "id": "blue-whale-maid",
+      "label": "蓝鲸女仆",
+      "project": "../../workspace/models/blue-whale-maid",
+      "revision": 41,
+      "materialUse": "local-benchmark-only",
+      "tags": [
+        "merged-ears",
+        "tail"
+      ],
+      "expected": {
+        "requiredRoles": [
+          "face",
+          "frontHair",
+          "topWear",
+          "bottomWear",
+          "headwear",
+          "tail"
+        ],
+        "minSafetyScale": 1,
+        "minPoseValidationCount": 17,
+        "requiredExpressionIds": [
+          "agent-eyes-closed"
+        ],
+        "requiredBehaviorIds": [
+          "action-double-blink",
+          "action-ear-flick"
+        ]
+      }
+    },
+    {
+      "id": "gothic-catgirl-cat-ears-final",
+      "label": "旧版猫耳猫娘",
+      "project": "../../workspace/models/gothic-catgirl-cat-ears-final",
+      "revision": 6,
+      "materialUse": "local-benchmark-only",
+      "tags": [
+        "legacy",
+        "cat-ears"
+      ],
+      "expected": {
+        "requiredRoles": [
+          "face",
+          "frontHair",
+          "topWear",
+          "bottomWear",
+          "ear"
+        ],
+        "minSafetyScale": 1,
+        "minPoseValidationCount": 17,
+        "requiredExpressionIds": [
+          "agent-eyes-closed"
+        ],
+        "requiredBehaviorIds": [
+          "action-double-blink",
+          "action-ear-flick"
+        ]
+      }
+    },
+    {
+      "id": "moonlight-yao-live2d",
+      "label": "月光瑶",
+      "project": "../../workspace/models/moonlight-yao-live2d",
+      "revision": 12,
+      "materialUse": "local-benchmark-only",
+      "tags": [
+        "layered-skirt"
+      ],
+      "expected": {
+        "requiredRoles": [
+          "face",
+          "frontHair",
+          "topWear",
+          "bottomWear",
+          "ear"
+        ],
+        "minSafetyScale": 0.4,
+        "minPoseValidationCount": 17,
+        "requiredExpressionIds": [
+          "agent-eyes-closed"
+        ],
+        "requiredBehaviorIds": []
+      }
+    }
+  ]
 }

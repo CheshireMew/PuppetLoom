@@ -115,6 +115,33 @@ export interface HairStrandSpec {
   release: number[];
 }
 
+/** Root and tip in normalized rest canvas coordinates, distances measured in original pixels. */
+export interface FlexiblePart {
+  /** Ordered rest-canvas knots between root and tip, for curved strips. */
+  path?:Point[] | undefined;
+  id: string;
+  root: Point;
+  tip: Point;
+  mode: "bend" | "hinge";
+  driver: "head-yaw" | "head-pitch" | "head-roll" | "body-sway" | "body-pitch" | "body-roll";
+  radiusPixels?: number;
+  hold: number;
+  gravity: number;
+  inertiaDegrees: number;
+  maxDegrees: number;
+  response: number;
+  damping: number;
+}
+
+export type MouthPart = "rest" | "cavity" | "teeth" | "tongue" | "upperLip" | "lowerLip";
+export interface RigidRegion {
+  /** Rest-canvas coordinates. Radii are in pixels. */
+  center: Point;
+  inner: number;
+  outer: number;
+  strength: number;
+}
+
 export interface LayerBinding {
   id: string;
   sourceName: string;
@@ -142,6 +169,10 @@ export interface LayerBinding {
   headPoseMode?: "keyforms";
   secondaryAnchors?: LayerSecondaryAnchors;
   hairStrands?: HairStrandSpec[];
+  hairGravity?: number;
+  flexibleParts?: FlexiblePart[];
+  rigidRegions?: RigidRegion[];
+  mouthPart?: MouthPart;
   mesh: MeshBinding;
   weights: LayerWeights;
   clipLayerId?: string;
@@ -287,6 +318,9 @@ export interface ModelBehavior {
 }
 
 export interface AuthoringModel {
+  captureRig?: import("./schema.js").CaptureRig;
+  skirtPhysics?: import("./schema.js").SkirtPhysics;
+  partPhysics?: import("./schema.js").PartPhysics;
   parameters: ModelParameter[];
   deformers: ModelDeformer[];
   bindings: ModelBinding[];
@@ -440,6 +474,8 @@ export interface CoherentPoseField {
 export type FaceDepthLandmark = "forehead" | "noseRoot" | "noseTip" | "upperLip" | "lowerLip" | "chin";
 
 export interface FaceDepthProfile {
+  /** Smooth the projected silhouette across this band of squared elliptical radius. */
+  contourBand?: number;
   kind: "semantic-depth-v1";
   points: Array<{
     id: FaceDepthLandmark;
@@ -627,6 +663,9 @@ export interface LayerCalibrationOverride {
   secondaryAnchors?: LayerSecondaryAnchors;
   /** Complete replacement so roots, ownership, release and physics remain revision-consistent. */
   hairStrands?: HairStrandSpec[];
+  hairGravity?: number;
+  flexibleParts?: FlexiblePart[];
+  rigidRegions?: RigidRegion[];
   weights?: Partial<LayerWeights>;
   /** Complete replacement mesh, used to non-destructively upgrade legacy grids in calibration. */
   mesh?: MeshBinding;
@@ -717,6 +756,12 @@ export type AuthoringOperation =
   | { op: "upsert-deformer"; deformer: ModelDeformer }
   | { op: "remove-deformer"; id: string; cascade?: boolean }
   | { op: "set-layer-deformer"; layerId: string; deformerId: string | null }
+  | { op: "set-flexible-parts"; layerId: string; parts: FlexiblePart[] }
+  | { op: "set-capture-rig"; rig: import("./schema.js").CaptureRig | null }
+  | { op: "set-skirt-physics"; rig: import("./schema.js").SkirtPhysics | null }
+  | { op: "set-part-physics"; rig: import("./schema.js").PartPhysics | null }
+  | { op: "set-rigid-regions"; layerId: string; regions: RigidRegion[] }
+  | { op: "set-hair-gravity"; layerId: string; strength: number }
   | { op: "set-layer-head-pose"; layerId: string; mode: "keyforms" | "procedural" }
   | { op: "move-layer"; layerId: string; beforeLayerId?: string; afterLayerId?: string }
   | { op: "upsert-binding"; binding: ModelBinding }
@@ -742,7 +787,7 @@ export interface AuthoringAudit {
   version: 1;
   operations: AuthoringOperation[];
   previews: AuthoringPreview[];
-  changes?: Array<{ collection: "parameters" | "deformers" | "bindings" | "expressions" | "physics" | "behaviors" | "layers"; id: string; kind: "added" | "removed" | "updated"; fields: string[] }>;
+  changes?: Array<{ collection: "parameters" | "deformers" | "bindings" | "expressions" | "physics" | "behaviors" | "layers" | "captureRig" | "skirtPhysics" | "partPhysics"; id: string; kind: "added" | "removed" | "updated"; fields: string[] }>;
 }
 
 export interface AuthoringPatch {
@@ -863,6 +908,10 @@ export interface DetailedLayerDescription {
   pivot: Point;
   secondaryAnchors?: LayerSecondaryAnchors;
   hairStrands?: HairStrandSpec[];
+  hairGravity?: number;
+  flexibleParts?: FlexiblePart[];
+  rigidRegions?: RigidRegion[];
+  mouthPart?: MouthPart;
   weights: LayerWeights;
   clipLayerId?: string;
   mouthVariant?: MouthVariant;
@@ -918,6 +967,9 @@ export interface ProjectDescription {
     pivot: Point;
     secondaryAnchors?: LayerSecondaryAnchors;
     hairStrands?: HairStrandSpec[];
+  hairGravity?: number;
+  flexibleParts?: FlexiblePart[];
+  rigidRegions?: RigidRegion[];
     mesh: {
       topology: MeshBinding["topology"];
       rows?: number;
@@ -1241,6 +1293,7 @@ export interface PortableExportResult {
 }
 
 export interface MotionState {
+  capture?: import("./capture-rig.js").CapturePose;
   headYaw: number;
   headPitch: number;
   headRoll: number;

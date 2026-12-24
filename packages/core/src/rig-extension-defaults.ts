@@ -3,6 +3,7 @@ import type { FaceDepthProfile, TorsoVolumeProfile } from "./types.js";
 export function defaultFaceDepthProfile(): FaceDepthProfile {
   return {
     kind: "semantic-depth-v1",
+    contourBand: .12,
     points: [
       { id: "forehead", position: 0.12, depth: 0.015 },
       { id: "noseRoot", position: 0.34, depth: 0.055 },

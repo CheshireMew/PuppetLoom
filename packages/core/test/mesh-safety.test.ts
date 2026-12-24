@@ -1,10 +1,37 @@
 import { describe, expect, it } from "vitest";
+import { protectMesh } from "../src/mesh-constraints.js";
 import { deformedPoints } from "../src/deform.js";
 import { makeGridMesh } from "../src/rig.js";
 import { applySafetyLimits, safetyPoseState } from "../src/safety.js";
 import type { PuppetLoomProject } from "../src/types.js";
 
 describe("mesh and safety", () => {
+  it("keeps a detail rigid in non-square canvas pixels while allowing translation and pinned vertices", () => {
+    const points = [{x:.4,y:.3},{x:.6,y:.3},{x:.4,y:.7},{x:.6,y:.7},{x:.95,y:.9}];
+    const layer = { id:"buckle", role:"accessory", rigidRegions:[{ center:{x:.5,y:.5}, inner:30, outer:42, strength:1 }],
+      mesh:{ points, triangles:[0,1,2,1,3,2], influences:{ pin:[0,0,0,0,1] } } } as PuppetLoomProject["layers"][number];
+    const posed = points.map(p => ({ x: p.x * 1.2, y:p.y+.05 }));
+    const result = protectMesh(layer, posed, undefined, {width:200,height:100});
+    expect(result[1]!.x - result[0]!.x).toBeCloseTo(.2);
+    expect(result[0]!.x).toBeCloseTo(.5);
+    expect(result[0]!.y).toBeCloseTo(.35);
+    expect(result[4]).toEqual(posed[4]);
+    expect(posed[0]!.x).toBeCloseTo(.48);
+  });
+
+  it("corrects a local fold while keeping pinned roots and unrelated vertices fixed",()=>{
+    const points=[{x:0,y:0},{x:1,y:0},{x:0,y:1},{x:2,y:1}];
+    const layer={id:"fringe",role:"frontHair",weights:{head:1,body:0,gaze:0,physics:1},mesh:{points,triangles:[0,1,2],influences:{pin:[1,1,0,0]}}} as PuppetLoomProject["layers"][number];
+    const input=[points[0]!,points[1]!,{x:0,y:-.15},points[3]!];
+    const events:unknown[]=[];
+    const result=protectMesh(layer,input,e=>events.push(e));
+    expect(result[2]!.y).toBeGreaterThan(.08);
+    expect(result.slice(0,2)).toEqual(points.slice(0,2));
+    expect(result[3]).toEqual(points[3]);
+    expect(input[2]!.y).toBe(-.15);
+    expect(events[0]).toMatchObject({triangle:0,fallback:false});
+  });
+
   it("creates a complete rectangular triangle grid", () => {
     const mesh = makeGridMesh({ x: 0.2, y: 0.1, width: 0.4, height: 0.5 }, 4, 5);
     expect(mesh.points).toHaveLength(20);
@@ -76,7 +103,7 @@ describe("mesh and safety", () => {
     } as PuppetLoomProject;
     const safe = applySafetyLimits(project);
     const safeAgain = applySafetyLimits(safe);
-    expect(safe.quality.poseValidations).toHaveLength(13);
+    expect(safe.quality.poseValidations).toHaveLength(17);
     expect(safe.quality.poseValidations.every((pose) => pose.passed)).toBe(true);
     expect(safe.quality.safetyScale < 1 || safe.rigLevel !== "semantic").toBe(true);
     expect(safeAgain.runtime.envelope).toEqual(safe.runtime.envelope);

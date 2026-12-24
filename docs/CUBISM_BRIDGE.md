@@ -21,6 +21,25 @@ node apps/cli/dist/index.js cubism export --project E:\Puppets\Character --outpu
 
 参数与图层 ID 通过报告中的稳定映射保留关联，去除 Editor 不接受的字符；数值单位放大 100 倍，配套动作、表情和物理同步映射。这样避免官方 Core 的绝对 0.001 关键点吸附吞掉密集的局部变化。原程序化变形器层级不会原样保留；源 PSD 的完整分组和未使用图层也不等于合成后的 CMO3 原画结构。双素材嘴型在原参数 `.498..5` 的极短区间过渡。源项目本身的造型问题不会因为导出而自动改善。
 
+### 程序化运动
+
+`export-status.json` 沿用 `hair` 字段。按 `hair.layers[].role` 核对发束、呆毛、耳朵、头饰、衣裙、尾巴和配饰。柔性轴的重力与惯性先由姿态关键形和物理参数表达。其余实时运动由同一套混合形变承载。新集成可用 `createDynamicsDriver` 或 `attachPixiDynamics`，下面的原有函数名仍可用。
+
+用 `cubism compare-motion` 分别检查 `--clip stop --dynamics-mode live` 和已登记的 `--motion action-double-blink`、`--motion action-short-talk`。两态口型的独立开关轨道用阶跃曲线。检查 `outsideOpacityTolerance` 与 `outsidePlaybackTolerance`，区分主动隐藏和缺失可见帧。
+
+可动发束会生成独立的混合形变。发束跟随参数使用两组串联的 Physics3 设置来抵消换向时的多余摆动。Motion3 已按 60 帧每秒采样，包含风动、分段惯性和呆毛。播放器从 model3 加载动作和物理即可播放。没有自动播放动作时，导出器会注册头发待机循环。保留最后一帧的参数，重播时开启宿主的循环淡入。
+
+实时面捕或指针跟随需要使用同批导出的驱动。旧 MOC3 需要重新导出。用 pixi-live2d-display 时，在模型加载完成后绑定一次，销毁前调用 `hair.detach()`。
+
+```js
+import { attachPixiHair } from "./puppetloom/hair/driver.mjs";
+const hair = attachPixiHair(model);
+```
+
+自行驱动 Web Core 时，使用 `createHairDriver(model)`。每帧应用输入和物理后，先调用 `hair.update(elapsedSeconds)`，再调用 `model.update()`。按播放时间累计秒数，重放时调用 `hair.reset()` 并将时钟归零。实时求解只写专用混合形变参数，同一帧会覆盖 Motion3 中的相应值。标准文件宿主无法单独还原任意实时输入下的程序化风动。
+
+通过 [运动对照流程](../skills/live2d-puppet/references/cubism-bridge-workflow.md) 选择 `cubism compare-motion --clip stop` 或 `--motion <id>`，用实际 Web Core 读取逐帧顶点。
+
 成功写文件的状态是 `awaiting-visual-review`，不能据此声称画面通过。可选的本地官方 Core 检查：
 
 ```powershell

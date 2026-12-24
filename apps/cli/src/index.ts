@@ -9,6 +9,7 @@ import { registerAssetCommands } from "./commands/assets.js";
 import { registerCubismCommands } from "./commands/cubism.js";
 import { registerInputProjectCommands } from "./commands/input-project.js";
 import { registerProjectWorkflowCommands } from "./commands/project-workflow.js";
+import { registerDiagnostics } from "./commands/diagnostics.js";
 import { registerProductionCommands } from "./commands/production.js";
 import { registerRuntimeCommands } from "./commands/runtime.js";
 
@@ -26,6 +27,7 @@ registerAuthoringCommands(program);
 registerAssetCommands(program);
 registerProjectWorkflowCommands(program);
 registerProductionCommands(program);
+registerDiagnostics(program);
 
 program.command("capabilities")
   .description("返回当前 CLI 注册的命令、选项、构建身份与配套 Skill 身份")

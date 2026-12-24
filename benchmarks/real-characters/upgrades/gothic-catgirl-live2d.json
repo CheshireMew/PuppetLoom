@@ -1,0 +1,30 @@
+{
+  "baseRevision": 21,
+  "layers": [
+    {
+      "layerId": "layer-023-headwear",
+      "parts": [
+        {
+          "id": "star-chain",
+          "driver": "head-yaw",
+          "root": {
+            "x": 0.578125,
+            "y": 0.16484375
+          },
+          "tip": {
+            "x": 0.57890625,
+            "y": 0.2078125
+          },
+          "mode": "hinge",
+          "inertiaDegrees": 8,
+          "gravity": 0.9,
+          "radiusPixels": 16,
+          "hold": 0.12,
+          "maxDegrees": 16,
+          "response": 11,
+          "damping": 0.78
+        }
+      ]
+    }
+  ]
+}

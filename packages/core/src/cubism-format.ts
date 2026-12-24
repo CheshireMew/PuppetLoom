@@ -1,3 +1,5 @@
+import { orderedPhysics, resolveParameterValues, secondaryOutputs } from "./model.js";
+import { neutralMotionState } from "./deform.js";
 import type {
   BehaviorKeyframe,
   ModelBehavior,
@@ -155,6 +157,14 @@ export function buildCubismExportPlan(project: PuppetLoomProject, sourceRevision
   for (const [semantic, count] of semanticCounts) {
     if (count > 1) issues.push({ code: "DUPLICATE_SEMANTIC_PARAMETER", severity: "blocking", target: semantic, message: `语义 ${semantic} 被 ${count} 个参数重复声明，不能唯一映射到 Cubism 标准参数。` });
   }
+  if (project.model.partPhysics) issues.push({
+    code: "PART_FOLLOW_BAKED_IN_MOTIONS", severity: "info",
+    message: "已将自动跟随及接触约束写入动作曲线。外部实时输入需要 PuppetLoom 求解。"
+  });
+  if (project.model.skirtPhysics) issues.push({
+    code: "SKIRT_BAKED_IN_MOTIONS", severity: "info",
+    message: "裙摆跟随已采样到导出的动作曲线。实时动捕跟随需要 PuppetLoom 运行时。"
+  });
   if (project.model.physics.length > 0) issues.push({
     code: "PHYSICS_APPROXIMATION",
     severity: "warning",
@@ -271,6 +281,27 @@ function buildMotion(project: PuppetLoomProject, behavior: ModelBehavior, mappin
       }
     }
   }
+  // Coupled dynamics cannot be represented by a single pendulum. Bake only at
+  // the export boundary, keeping the source behavior editable and unmodified.
+  if (project.model.skirtPhysics || project.model.partPhysics) {
+    const outputs = secondaryOutputs(project.model).flatMap(parameter => {
+      const mapping = bySource.get(parameter);
+      if (!mapping || mapping.targetIds.every(id => claimed.has(id))) return [];
+      return [{ parameter, mapping, frames: [] as BehaviorKeyframe[] }];
+    });
+    const steps = Math.ceil(behavior.duration * 30);
+    for (let i=0; outputs.length && i<=steps; i++) {
+      const time = Math.min(i/30, behavior.duration);
+      const values = resolveParameterValues(project, { ...neutralMotionState, timeSeconds: time, behavior: { id: behavior.id, timeSeconds: time } });
+      for (const output of outputs) output.frames.push({ time, value: values[output.parameter]!, easing: "linear" });
+    }
+    for (const { mapping, frames } of outputs) {
+      for (const id of mapping.targetIds) if (!claimed.has(id)) {
+        claimed.add(id);
+        curves.push(motionCurve(id, frames, mapping, value => value));
+      }
+    }
+  }
   const counts = motionCounts(curves);
   return {
     Version: 3,
@@ -284,27 +315,66 @@ function buildMotion(project: PuppetLoomProject, behavior: ModelBehavior, mappin
   };
 }
 
-function buildPhysics(project: PuppetLoomProject, mappings: CubismParameterMapping[]): CubismPhysicsJson | undefined {
+function buildPhysics(project: PuppetLoomProject, mappings: CubismParameterMapping[], filters: Readonly<Record<string,string>>): CubismPhysicsJson | undefined {
   if (project.model.physics.length === 0) return undefined;
   const bySource = mappingMap(mappings);
   const settings: Array<Record<string, unknown>> = [];
-  for (const physics of project.model.physics) {
+  const dictionary: Array<{Id:string; Name:string; Position:number}> = [];
+  for (const physics of orderedPhysics(project.model.physics)) {
     const input = bySource.get(physics.inputParameterId);
     const output = bySource.get(physics.outputParameterId);
     if (!input || !output) continue;
-    settings.push({
-      Id: `PhysicsSettingPuppetLoom${safeFileId(physics.id)}`,
-      Input: input.targetIds.map((id) => ({ Source: { Target: "Parameter", Id: id }, Weight: 100, Type: "X", Reflect: false })),
-      Output: output.targetIds.map((id) => ({ Destination: { Target: "Parameter", Id: id }, VertexIndex: 1, Scale: finite(physics.outputScale), Weight: 100, Type: "X", Reflect: false })),
-      Vertices: [
-        { Position: { X: 0, Y: 0 }, Mobility: 0, Delay: 0, Acceleration: 0, Radius: 0 },
-        { Position: { X: 0, Y: 1 }, Mobility: finite(clamp(physics.response / 30, 0.05, 1)), Delay: finite(clamp(physics.damping / 10, 0, 1)), Acceleration: finite(clamp(Math.abs(physics.inputScale), 0.1, 4)), Radius: 1 }
-      ],
-      Normalization: {
-        Position: { Minimum: input.targetRange.min, Default: input.targetRange.default, Maximum: input.targetRange.max },
-        Angle: { Minimum: -30, Default: 0, Maximum: 30 }
-      }
-    });
+    // A translation output returns to zero at rest. Follow channels need to
+    // retain the driver's signed value at rest, including native 100x units.
+    // Match the two small-angle recurrence coefficients of the source spring.
+    const span = (input.sourceRange.max-input.sourceRange.min)*0.5;
+    const filter = filters[physics.outputParameterId];
+    const angle = filter ? 1 : 8, dt = 1/60;
+    const a = Math.min(0.5,physics.response*dt);
+    // Web physics rotates the particle by 1/5 of each gravity change before
+    // integrating. A proportional root shift cancels that first-order kick.
+    // Matching the first two low-frequency terms gives
+    // loss² - (1-r)*sourceLoss*loss - r*sourceLoss = 0.
+    const r = 0.2;
+    const sourceLoss = clamp((2*physics.damping*a-a*a)/(1-a*a),0.015,1);
+    const linear = (1-r)*sourceLoss;
+    const force = a*a/(1-a*a);
+    const gain = span*physics.inputScale*physics.outputScale*output.scale*Math.sign(input.scale);
+    const length = angle*Math.PI/180;
+    const id = `PhysicsSettingPuppetLoom${safeFileId(physics.id)}`;
+    function stage(Id:string, Name:string, inputs:string[], outputs:string[], strength:number, loss:number, translation:number, scale:number) {
+      const delay=Math.min(1,2*Math.sqrt(strength));
+      const types=translation ? ["Angle","X"] : ["Angle"];
+      const angleRange=types.length*angle;
+      const positionRange=translation ? finite(2*length*translation) : 0.00001;
+      dictionary.push({Id,Name,Position:settings.length});
+      settings.push({
+        Id,
+        Input: inputs.flatMap(id => types.map(Type => ({
+          Source:{Target:"Parameter",Id:id},Weight:100/(types.length*inputs.length),Type,Reflect:false
+        }))),
+        Output: outputs.map(id => ({ Destination: { Target: "Parameter", Id: id }, VertexIndex: 1, Scale: finite(Math.abs(scale)/length), Weight: 100, Type: "Angle", Reflect: scale<0 })),
+        Vertices: [
+          { Position: { X: 0, Y: 0 }, Mobility: 0, Delay: 0, Acceleration: 0, Radius: 0 },
+          { Position: { X: 0, Y: 1 }, Mobility: finite(1-loss), Delay: finite(delay), Acceleration: finite(4*strength/(delay*delay)), Radius: 1 }
+        ],
+        Normalization: {
+          Position: { Minimum: -positionRange, Default: 0, Maximum: positionRange },
+          Angle: { Minimum: -angleRange, Default: 0, Maximum: angleRange }
+        }
+      });
+    }
+    if (filter) {
+      // With backward difference D the angle-only stage has numerator F+rD
+      // and denominator F+loss*D+(1-loss)*D². A zero-mobility stage with a
+      // matching root shift contributes F/(F+rD). Cascading them cancels
+      // the spurious response to reversals, including the first moving frame.
+      stage("PhysicsSetting"+filter,physics.name+" · input",input.targetIds,[filter],force/r,1,r,100);
+      stage(id,physics.name,[filter],output.targetIds,force,sourceLoss,0,gain);
+    } else {
+      const loss=(linear+Math.sqrt(linear*linear+4*r*sourceLoss))/2;
+      stage(id,physics.name,input.targetIds,output.targetIds,force*loss/sourceLoss,loss,r/loss,gain);
+    }
   }
   return {
     Version: 3,
@@ -313,9 +383,9 @@ function buildPhysics(project: PuppetLoomProject, mappings: CubismParameterMappi
       TotalInputCount: settings.reduce((total, setting) => total + (setting.Input as unknown[]).length, 0),
       TotalOutputCount: settings.reduce((total, setting) => total + (setting.Output as unknown[]).length, 0),
       VertexCount: settings.length * 2,
-      Fps: 30,
+      Fps: 60,
       EffectiveForces: { Gravity: { X: 0, Y: -1 }, Wind: { X: 0, Y: 0 } },
-      PhysicsDictionary: project.model.physics.map((physics, index) => ({ Id: `PhysicsSettingPuppetLoom${safeFileId(physics.id)}`, Name: physics.name, Position: index }))
+      PhysicsDictionary: dictionary
     },
     PhysicsSettings: settings
   };
@@ -332,7 +402,7 @@ function buildDisplayInfo(mappings: CubismParameterMapping[]): CubismDisplayInfo
   };
 }
 
-export function generateCubismSidecars(project: PuppetLoomProject, mappings = createCubismParameterMappings(project.model.parameters)): CubismGeneratedSidecars {
+export function generateCubismSidecars(project: PuppetLoomProject, mappings = createCubismParameterMappings(project.model.parameters), filters: Readonly<Record<string,string>> = {}): CubismGeneratedSidecars {
   const issues: CubismCompatibilityIssue[] = [];
   const bySource = mappingMap(mappings);
   const expressions = project.model.expressions.map((expression) => {
@@ -357,7 +427,7 @@ export function generateCubismSidecars(project: PuppetLoomProject, mappings = cr
     file: `puppetloom/motions/${safeFileId(behavior.id)}.motion3.json`,
     document: buildMotion(project, behavior, mappings, issues)
   }));
-  const physics = buildPhysics(project, mappings);
+  const physics = buildPhysics(project, mappings, filters);
   return {
     expressions,
     motions,

@@ -23,12 +23,16 @@ class CubismExportContractTests(unittest.TestCase):
         self.assertIn("awaiting-visual-review", combined)
         self.assertIn("实际导出图集", combined)
         self.assertIn("ArtMesh 顶点坐标或 Warp 控制点坐标", self.cubism)
+        for item in ("--motion", "--hair-mode live", "attachPixiHair", "createHairDriver",
+                     "playbackPixels", "outsidePlaybackTolerance", "unparameterizedMotionPixels"):
+            self.assertIn(item, self.cubism)
 
 
     def test_wrapper_matches_the_real_cubism_cli(self) -> None:
         expectations = {
             ("cubism", "--help"): ("export", "plan", "prepare", "finalize", "verify", "open", "editor"),
             ("cubism", "export", "--help"): ("--project", "--output", "--editor-version", "--runtime-version"),
+            ("cubism", "compare-motion", "--help"): ("--clip", "--motion", "--hair-mode", "--preview-physics"),
             ("cubism", "plan", "--help"): ("--project", "--json"),
             ("cubism", "finalize", "--help"): ("--project", "--editor-model", "--output"),
             ("cubism", "verify", "--help"): ("--model", "--json"),

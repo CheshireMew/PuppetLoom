@@ -1,4 +1,4 @@
-import type { RuntimeMotionInput } from "@puppetloom/core/browser";
+import { BodyInputMapper, type BodyTrackingSample, type RuntimeMotionInput } from "@puppetloom/core/browser";
 
 export interface FacePoint {
   x: number;
@@ -11,10 +11,7 @@ export interface FaceTrackingSample {
   blendshapes?: Record<string, number>;
 }
 
-export interface UpperBodyTrackingSample {
-  poseLandmarks?: FacePoint[];
-  hands?: Array<{ side: "left" | "right"; landmarks: FacePoint[] }>;
-}
+export type UpperBodyTrackingSample = BodyTrackingSample;
 
 interface FaceAxes {
   yaw: number;
@@ -276,60 +273,8 @@ export class FaceInputMapper {
   }
 }
 
-function handOpenness(points: FacePoint[]): number {
-  const wrist = points[0];
-  const palm = points[9];
-  if (!wrist || !palm) return 0;
-  const palmSize = Math.max(0.005, Math.hypot(palm.x - wrist.x, palm.y - wrist.y));
-  const tips = [4, 8, 12, 16, 20].map((index) => points[index]).filter((point): point is FacePoint => Boolean(point));
-  if (tips.length < 4) return 0;
-  const spread = tips.reduce((sum, point) => sum + Math.hypot(point.x - wrist.x, point.y - wrist.y), 0) / tips.length / palmSize;
-  return clamp((spread - 1.45) / 1.65, 0, 1);
-}
-
-/** Maps pose wrists and optional hand landmarks into authored upper-body semantic channels. */
-export class UpperBodyInputMapper {
-  private baselineCenter = { x: 0.5, y: 0.5 };
-  private baselineWidth = 0.2;
-  private calibratedFrames = 0;
-  private output: Required<Pick<RuntimeMotionInput, "armLeft" | "armRight" | "handLeftX" | "handLeftY" | "handRightX" | "handRightY" | "handLeftOpen" | "handRightOpen">> = {
-    armLeft: 0, armRight: 0, handLeftX: 0, handLeftY: 0, handRightX: 0, handRightY: 0, handLeftOpen: 0, handRightOpen: 0
-  };
-
-  constructor(private readonly requiredCalibrationFrames = 18) {}
-
-  sample(sample: UpperBodyTrackingSample | undefined, deltaMs = 33): RuntimeMotionInput | undefined {
-    const pose = sample?.poseLandmarks;
-    const leftShoulder = pose?.[11]; const rightShoulder = pose?.[12];
-    const leftWrist = pose?.[15]; const rightWrist = pose?.[16];
-    if (!leftShoulder || !rightShoulder || !leftWrist || !rightWrist) return undefined;
-    const center = average([leftShoulder, rightShoulder]);
-    const width = Math.hypot(rightShoulder.x - leftShoulder.x, rightShoulder.y - leftShoulder.y);
-    if (width < 0.02) return undefined;
-    if (this.calibratedFrames < this.requiredCalibrationFrames) {
-      const count = this.calibratedFrames + 1;
-      this.baselineCenter.x += (center.x - this.baselineCenter.x) / count;
-      this.baselineCenter.y += (center.y - this.baselineCenter.y) / count;
-      this.baselineWidth += (width - this.baselineWidth) / count;
-      this.calibratedFrames = count;
-    }
-    const calibrated = this.calibratedFrames >= this.requiredCalibrationFrames;
-    const scale = Math.max(0.02, this.baselineWidth);
-    const hand = (side: "left" | "right") => sample?.hands?.find((candidate) => candidate.side === side)?.landmarks;
-    const target = {
-      armLeft: calibrated ? clamp((leftShoulder.y - leftWrist.y) / scale + 0.15, 0, 1) : 0,
-      armRight: calibrated ? clamp((rightShoulder.y - rightWrist.y) / scale + 0.15, 0, 1) : 0,
-      handLeftX: calibrated ? clamp((leftWrist.x - this.baselineCenter.x) / scale, -1, 1) : 0,
-      handLeftY: calibrated ? clamp((leftWrist.y - this.baselineCenter.y) / scale, -1, 1) : 0,
-      handRightX: calibrated ? clamp((rightWrist.x - this.baselineCenter.x) / scale, -1, 1) : 0,
-      handRightY: calibrated ? clamp((rightWrist.y - this.baselineCenter.y) / scale, -1, 1) : 0,
-      handLeftOpen: calibrated ? handOpenness(hand("left") ?? []) : 0,
-      handRightOpen: calibrated ? handOpenness(hand("right") ?? []) : 0
-    };
-    for (const key of Object.keys(this.output) as Array<keyof typeof this.output>) this.output[key] = smooth(this.output[key], target[key], deltaMs, 95);
-    return { ...this.output };
-  }
-}
+// Keep the existing camera API for hosts using the original upper-body mapper.
+export { BodyInputMapper as UpperBodyInputMapper };
 
 export class MicrophoneInputMapper {
   private noiseFloor = 0.008;
@@ -361,38 +306,44 @@ export class MicrophoneInputMapper {
 
 /** Lightweight local spectral mapper. It emits useful vowel groups without storing audio or requiring speech recognition. */
 export class MicrophoneVisemeMapper {
-  private readonly loudness = new MicrophoneInputMapper();
+  private readonly gate = new MicrophoneInputMapper();
   private output = { mouthA: 0, mouthI: 0, mouthU: 0, mouthE: 0, mouthO: 0 };
+  private opening = 0;
 
-  sample(timeSamples: Float32Array, frequencyDb: Float32Array, sampleRate: number, deltaMs = 33): RuntimeMotionInput {
-    const frameMs = Math.max(1, Math.min(100, deltaMs));
-    const mouthOpen = this.loudness.sample(timeSamples, frameMs);
-    if (mouthOpen <= 0 || frequencyDb.length === 0) {
-      for (const key of Object.keys(this.output) as Array<keyof typeof this.output>) this.output[key] = smooth(this.output[key], 0, frameMs, 180);
-      return { mouthOpen, ...this.output };
+  sample(samples: Float32Array, spectrum: Float32Array, rate: number, deltaMs = 33): RuntimeMotionInput {
+    const dt = clamp(deltaMs, 1, 100);
+    const active = this.gate.sample(samples, dt);
+    const band = (lo: number, hi: number) => {
+      const bin = (frequency: number) => Math.min(spectrum.length, Math.round(frequency * 2 * spectrum.length / rate));
+      let power = 0;
+      for (let i = bin(lo); i < bin(hi); i++) power += 10 ** ((spectrum[i] ?? -120) / 10);
+      return power / Math.max(1, bin(hi) - bin(lo));
+    };
+    const low = band(220, 480), mid = band(480, 1150), back = band(1150, 1650);
+    const front = band(1650, 3300), hiss = band(3600, 7600);
+    const total = low + mid + back + front;
+    const rms = Math.sqrt(samples.reduce((sum, v) => sum + v * v, 0) / Math.max(1, samples.length));
+    const level = active * clamp((rms - .009) / .085, 0, 1) ** .52;
+    const bright = front / (front + back + .1 * total + 1e-12);
+    const wide = mid / (low + mid + 1e-12);
+    const rounded = low / (low + .84 * mid + 1e-12);
+    const backness = 1 - bright;
+    const targets = {
+      mouthA: backness * Math.max(0, wide - .52) * 2,
+      mouthI: bright * (1 - wide),
+      mouthU: backness * rounded,
+      mouthE: bright * wide,
+      mouthO: backness * (1 - rounded)
+    };
+    const norm = Math.max(1, Object.values(targets).reduce((a, b) => a + b, 0));
+    const voiced = total > 1e-9 ? total / (total + 1.8 * hiss) : 0;
+    for (const key of Object.keys(this.output) as Array<keyof typeof this.output>) {
+      const value = smooth(this.output[key], targets[key] * level * voiced / norm, dt, 38);
+      this.output[key] = value < .004 ? 0 : value;
     }
-    const nyquist = sampleRate * 0.5;
-    const energy = (minimum: number, maximum: number): number => {
-      const start = Math.max(0, Math.floor(minimum / nyquist * frequencyDb.length));
-      const end = Math.min(frequencyDb.length, Math.ceil(maximum / nyquist * frequencyDb.length));
-      let sum = 0;
-      for (let index = start; index < end; index += 1) sum += 10 ** ((frequencyDb[index] ?? -120) / 20);
-      return sum / Math.max(1, end - start);
-    };
-    const low = energy(100, 500);
-    const mid = energy(500, 1_200);
-    const highMid = energy(1_200, 2_500);
-    const high = energy(2_500, 4_500);
-    const total = Math.max(1e-9, low + mid + highMid + high);
-    const target = {
-      mouthA: mouthOpen * clamp((low + mid * 0.7) / total * 2.2, 0, 1),
-      mouthI: mouthOpen * clamp((highMid + high * 0.45) / total * 2.3, 0, 1),
-      mouthU: mouthOpen * clamp(low / total * 2.8, 0, 1),
-      mouthE: mouthOpen * clamp((mid + highMid) / total * 1.65, 0, 1),
-      mouthO: mouthOpen * clamp((low + mid) / total * 1.7, 0, 1)
-    };
-    for (const key of Object.keys(this.output) as Array<keyof typeof this.output>) this.output[key] = smooth(this.output[key], target[key], frameMs, target[key] > this.output[key] ? 75 : 180);
-    return { mouthOpen, ...this.output };
+    const aperture = level * (.13 + .87 * voiced * (1 - .45 * targets.mouthI - .4 * targets.mouthU));
+    this.opening = smooth(this.opening, aperture, dt, aperture > this.opening ? 32 : 47);
+    return { mouthOpen: this.opening < .018 ? 0 : this.opening, ...this.output };
   }
 }
 
@@ -474,7 +425,8 @@ export async function startFaceInput(
     throw cause;
   }
   const mapper = new FaceInputMapper();
-  const upperBodyMapper = new UpperBodyInputMapper();
+  const bodyMapper = new BodyInputMapper();
+  let poseTime = 0;
   let active = true;
   let frame = 0;
   let lastVideoTime = -1;
@@ -486,16 +438,19 @@ export async function startFaceInput(
       const result = landmarker!.detectForVideo(video, performance.now());
       const landmarks = result.faceLandmarks[0];
       const motion = mapper.sample(landmarks ? { landmarks, blendshapes: blendshapes(result) } : undefined, performance.now());
-      if (motion) {
-        const pose = poseLandmarker?.detectForVideo(video, performance.now()).landmarks?.[0];
-        const handResult = handLandmarker?.detectForVideo(video, performance.now());
-        const hands = (handResult?.landmarks ?? []).flatMap((points, index) => {
-          const category = handResult?.handedness?.[index]?.[0]?.categoryName?.toLowerCase();
-          return category === "left" || category === "right" ? [{ side: category, landmarks: points } as const] : [];
-        });
-        const upperBody = upperBodyMapper.sample(pose ? { poseLandmarks: pose, hands } : undefined);
-        onMotion({ ...motion, ...(upperBody ?? {}) });
-        if (!hadFace || mapper.calibrated) onStatus({ state: mapper.calibrated ? "active" : "calibrating", message: mapper.calibrated ? copy.cameraCalibrated : copy.cameraCalibrating });
+      const now = performance.now();
+      const pose = poseLandmarker?.detectForVideo(video, now).landmarks?.[0];
+      const handResult = pose && handLandmarker?.detectForVideo(video, now);
+      const hands = (handResult?.landmarks ?? []).flatMap((points, index) => {
+        const category = handResult?.handedness?.[index]?.[0]?.categoryName?.toLowerCase();
+        return category === "left" || category === "right" ? [{ side: category, landmarks: points } as const] : [];
+      });
+      const body = bodyMapper.sample(pose ? { poseLandmarks: pose, hands, aspectRatio: video.videoWidth / video.videoHeight } : undefined, poseTime ? now-poseTime : 33);
+      poseTime = now;
+      if (motion || body) {
+        onMotion({ ...motion, ...body });
+        const ready = mapper.calibrated || bodyMapper.calibrated;
+        if (!hadFace || ready) onStatus({ state: ready ? "active" : "calibrating", message: ready ? copy.cameraCalibrated : copy.cameraCalibrating });
         hadFace = true;
       } else if (hadFace) {
         onStatus({ state: "lost", message: copy.cameraLost });
@@ -523,7 +478,8 @@ export async function startFaceInput(
 export async function startMicrophoneInput(
   onMotion: (motion: RuntimeMotionInput) => void,
   onStatus: (status: InputAdapterStatus) => void,
-  copy: InputStatusCopy = defaultInputCopy
+  copy: InputStatusCopy = defaultInputCopy,
+  continuous = false
 ): Promise<RuntimeInputAdapter> {
   onStatus({ state: "starting", message: copy.microphoneStarting });
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { autoGainControl: true, echoCancellation: true, noiseSuppression: true }, video: false });
@@ -545,6 +501,7 @@ export async function startMicrophoneInput(
   const samples = new Float32Array(analyser.fftSize);
   const frequencies = new Float32Array(analyser.frequencyBinCount);
   const mapper = new MicrophoneVisemeMapper();
+  const binary = new MicrophoneInputMapper();
   let active = true;
   let frame = 0;
   let previous = performance.now();
@@ -552,7 +509,8 @@ export async function startMicrophoneInput(
     if (!active) return;
     analyser!.getFloatTimeDomainData(samples);
     analyser!.getFloatFrequencyData(frequencies);
-    onMotion(mapper.sample(samples, frequencies, context!.sampleRate, now - previous));
+    onMotion(continuous ? mapper.sample(samples, frequencies, context!.sampleRate, now - previous)
+      : { mouthOpen: binary.sample(samples, now - previous) });
     previous = now;
     frame = requestAnimationFrame(tick);
   };

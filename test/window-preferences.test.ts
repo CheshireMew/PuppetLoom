@@ -1,9 +1,21 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { parseWindowPreferences, visibleWindowBounds, WindowPreferencesStore } from "../apps/desktop/electron/window-preferences.js";
+import { parseWindowPreferences, viewerDragPosition, visibleWindowBounds, WindowPreferencesStore } from "../apps/desktop/electron/window-preferences.js";
 import { artifactPath } from "./support/artifacts.js";
 
 describe("desktop window preferences", () => {
+  it("keeps signed monitor offsets but never sends negative zero or an invalid integer to setPosition", () => {
+    const bounds = { x: -1128, y: 48 };
+    const start = { x: -900.25, y: 128.5 };
+    const target = viewerDragPosition(bounds, start, { x: -940, y: 80.25 });
+    expect(target?.x).toBe(-1168);
+    expect(target?.y).toBe(0);
+    expect(viewerDragPosition(bounds, start, { x: 227.5, y: 66.5 })).toEqual({ x: 0, y: -14 });
+    for (const y of [NaN, Infinity, 2 ** 32, -(2 ** 32)]) {
+      expect(viewerDragPosition(bounds, start, { x: 0, y })).toBeUndefined();
+    }
+  });
+
   it("migrates the previous global mouse-tracking preference", () => {
     const migrated = parseWindowPreferences({ version: 1, mouseTracking: false, updatedAt: "2026-08-01T00:00:00.000Z" });
     expect(migrated).toMatchObject({ version: 2, viewerDefaults: { mouseTracking: false }, viewers: {} });

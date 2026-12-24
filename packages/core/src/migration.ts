@@ -66,7 +66,7 @@ function remapParent(
 
 function conservativeOverride(override: LayerCalibrationOverride): LayerCalibrationOverride {
   const next: LayerCalibrationOverride = {};
-  for (const key of ["role", "side", "parentGroup", "parentLayerId", "order", "visible", "locked", "weights"] as const) {
+  for (const key of ["role", "side", "parentGroup", "parentLayerId", "order", "visible", "locked", "weights", "hairGravity"] as const) {
     if (override[key] !== undefined) Object.assign(next, { [key]: clone(override[key]) });
   }
   return next;
@@ -235,6 +235,22 @@ export async function migrateProject(options: MigrationOptions): Promise<Migrati
     if (!sameCanvas) {
       migratedModel.deformers = [];
       for (const override of Object.values(migratedLayers)) delete override.deformerId;
+    }
+    const liveAxes = new Set([...Object.values(migratedLayers),...Object.values(assetLayers)]
+      .flatMap(l=>l.flexibleParts?.map(p=>p.id) ?? []));
+    const oldAxes = Object.values(sourceCalibration.overrides.layers ?? {}).flatMap(l=>l.flexibleParts ?? []);
+    for (const part of oldAxes) {
+      if (liveAxes.has(part.id) || !part.inertiaDegrees) continue;
+      const id="param-flex-"+part.id;
+      const referenced = migratedModel.bindings.some(b=>b.parameterIds.includes(id)) ||
+        migratedModel.expressions.some(e=>id in e.parameters) ||
+        migratedModel.physics.some(g=>g.inputParameterId===id) ||
+        migratedModel.behaviors.some(b=>b.tracks.some(t=>t.target.kind==="parameter" && t.target.id===id));
+      if (referenced) warnings.push("柔性轴未迁移，保留仍被引用的通道 "+id+"，请复查。");
+      else {
+        migratedModel.physics=migratedModel.physics.filter(g=>g.id!=="flex-follow-"+part.id);
+        migratedModel.parameters=migratedModel.parameters.filter(p=>p.id!==id);
+      }
     }
     if (skippedBindingIds.length) warnings.push(`几何或目标身份不能证明兼容，未迁移绑定：${skippedBindingIds.join("、")}；参数、表情和动作仍保留。`);
   }

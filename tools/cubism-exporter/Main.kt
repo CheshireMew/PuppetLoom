@@ -44,7 +44,8 @@ fun main(args:Array<String>) {
     "5.3" -> RuntimeTarget.Cubism53
     else -> error("Unsupported runtime target")
   }
-  val parameters=doc.getValue("parameters").jsonArray.map { val p=it.jsonObject; Parameter(ParameterId(p.s("id")),p.s("name"),p.f("min"),p.f("max"),p.f("default")) }
+  val parameters=doc.getValue("parameters").jsonArray.map { val p=it.jsonObject; Parameter(ParameterId(p.s("id")),p.s("name"),p.f("min"),p.f("max"),p.f("default"),
+    kind=if(p["blendShape"]?.jsonPrimitive?.boolean==true) ParameterKind.BLEND_SHAPE else ParameterKind.NORMAL) }
   val pages=doc.getValue("textures").jsonArray.map { val p=it.jsonObject; Cmo3Conversion.AtlasPage(Files.readAllBytes(input.parent.resolve(p.s("file"))),p.getValue("width").jsonPrimitive.int,p.getValue("height").jsonPrimitive.int) }
   check(pages.all { it.width in 256..16384 && it.height in 256..16384 && (it.width and (it.width-1))==0 && (it.height and (it.height-1))==0 }) {
     "Cubism requires power-of-two atlas pages; cropped layer PNGs must be packed before conversion."
@@ -61,8 +62,26 @@ fun main(args:Array<String>) {
     fun coordinate(index:Int):IntArray { var n=index;return axes.map { val i=n%it.keys.size;n/=it.keys.size;i }.toIntArray() }
     val grid=KeyformGrid(axes,positions.mapIndexed { i,p -> KeyformCell(coordinate(i),MeshDeltaForm(p.mapIndexed { j,v -> v-points[j] }.toFloatArray())) })
     fun channel(values:List<Float>)=KeyformGrid<ChannelValue>(axes,values.mapIndexed { i,v -> KeyformCell(coordinate(i),ChannelValue.Scalar(v)) })
+    val neutralIndex=(0 until count).first { index ->
+      val c=coordinate(index)
+      axes.indices.all { i -> axes[i].keys[c[i]]==parameters.first { it.id==axes[i].parameterId }.default }
+    }
+    val neutral=positions[neutralIndex]
+    val hair=d["hair"]?.jsonArray.orEmpty().map { element ->
+      val shape=element.jsonObject
+      val delta=shape.getValue("deltas").floats()
+      check(delta.size==points.size && delta.all { it.isFinite() })
+      val keys=floatArrayOf(-100f,0f,100f)
+      val forms=keys.map { key ->
+        // Blend forms in the interop model are absolute forms relative to
+        // the art mesh. Preserve every non-geometric neutral channel.
+        MeshForm(FloatArray(delta.size){neutral[it]-points[it]+delta[it]*key/100f},
+          order[neutralIndex].roundToInt().toFloat(),opacity[neutralIndex],ColorRgb(1f,1f,1f),ColorRgb(0f,0f,0f))
+      }
+      BlendShapeBinding(ParameterId(shape.s("id")),keys,1,forms,emptyList())
+    }
     Drawable(id=DrawableId(d.s("id")),name=d.s("name"),parentDeformerId=null,
-      blendMode=BlendMode.entries.first { it.name.equals(d.s("blend"),true) },
+      blendShapes=hair,blendMode=BlendMode.entries.first { it.name.equals(d.s("blend"),true) },
       maskedBy=d.getValue("masks").jsonArray.map { DrawableId(it.jsonPrimitive.content) },
       mesh=DrawableMesh(points,d.getValue("uvs").floats(),d.getValue("triangles").ints()),geometryGrid=grid,
       channelGrids=ChannelGrids(mapOf(FormChannel.OPACITY to channel(opacity),FormChannel.DRAW_ORDER to channel(order.map { it.roundToInt().toFloat() }))),
@@ -84,7 +103,17 @@ fun main(args:Array<String>) {
   val cmo=Cmo3Import.fromModelSource(Cmo3.read(Files.readAllBytes(out.resolve("$name.cmo3"))).root as CModelSource)
   check(moc.drawables.size==draws.size && cmo.drawables.size==draws.size) { "Export readback lost drawables" }
   check(moc.parameters.size==parameters.size && cmo.parameters.size==parameters.size) { "Export readback lost parameters" }
-  val report=buildJsonObject { put("drawables",draws.size);put("parameters",parameters.size);put("physicsSettings",physicsCount);put("readback",true);put("editorVersion",editorTarget);put("runtimeVersion",runtimeTarget.displayName)
+  val hairCount=draws.sumOf { it.blendShapes.size }
+  for(decoded in listOf(moc,cmo)) {
+    val byId=decoded.drawables.associateBy { it.id }
+    for(draw in draws) {
+      val actual=byId.getValue(draw.id).blendShapes
+      check(actual.map { it.parameterId }.toSet()==draw.blendShapes.map { it.parameterId }.toSet()) {
+        "Hair shape readback failed for ${draw.id.raw} (${actual.size}/${draw.blendShapes.size})"
+      }
+    }
+  }
+  val report=buildJsonObject { put("hairShapes",hairCount);put("drawables",draws.size);put("parameters",parameters.size);put("physicsSettings",physicsCount);put("readback",true);put("editorVersion",editorTarget);put("runtimeVersion",runtimeTarget.displayName)
     put("notices",buildJsonArray { for(n in runtime.report.notices+editable.report.notices) add(n.toString()) }) }
   Files.writeString(out.resolve("codec-report.json"),report.toString())
   println(report)

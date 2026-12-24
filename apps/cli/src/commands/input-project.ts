@@ -129,7 +129,7 @@ export function registerInputProjectCommands(program: Command): void {
 
   program
     .command("verify")
-    .description("重新检查项目文件与 13 个姿态的安全结果")
+    .description("重新检查项目文件及包括满幅转头和俯仰组合在内的姿态安全性")
     .requiredOption("--project <project-dir>", "PuppetLoom 项目目录")
     .option("--json", "输出 JSON")
     .action(async (options: { project: string; json?: boolean }) => {

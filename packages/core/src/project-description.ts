@@ -31,10 +31,13 @@ export async function describeProject(projectDirectory: string, layerId?: string
     bounds: selected.bounds,
     pivot: selected.pivot,
     ...(selected.secondaryAnchors ? { secondaryAnchors: selected.secondaryAnchors } : {}),
+    hairGravity: selected.hairGravity ?? 0, flexibleParts: selected.flexibleParts ?? [],
     ...(selected.hairStrands ? { hairStrands: selected.hairStrands } : {}),
     weights: selected.weights,
     ...(selected.clipLayerId ? { clipLayerId: selected.clipLayerId } : {}),
     ...(selected.mouthVariant ? { mouthVariant: selected.mouthVariant } : {}),
+    ...(selected.mouthPart ? { mouthPart: selected.mouthPart } : {}),
+    ...(selected.rigidRegions ? { rigidRegions: selected.rigidRegions } : {}),
     alphaTopology: await inspectLayerAlphaTopology(join(directory, selected.texture), selected),
     mesh: {
       topology: selected.mesh.topology,
@@ -119,6 +122,9 @@ export async function describeProject(projectDirectory: string, layerId?: string
       bounds: layer.bounds,
       pivot: layer.pivot,
       ...(layer.secondaryAnchors ? { secondaryAnchors: layer.secondaryAnchors } : {}),
+      hairGravity: layer.hairGravity ?? 0, flexibleParts: layer.flexibleParts ?? [],
+      ...(layer.rigidRegions ? { rigidRegions: layer.rigidRegions } : {}),
+      ...(layer.mouthPart ? { mouthPart: layer.mouthPart } : {}),
       ...(layer.hairStrands ? { hairStrands: layer.hairStrands } : {}),
       mesh: {
         topology: layer.mesh.topology,

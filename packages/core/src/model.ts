@@ -14,7 +14,12 @@ import type {
   PuppetLoomProject,
   WarpDeformer
 } from "./types.js";
+import { prepareFlex } from "./flex.js";
 import { meshPointAtUv } from "./mesh.js";
+import { SkirtHistory, solveSkirt } from "./skirt-physics.js";
+import { PartHistory, solveContacts, solveParts } from "./part-physics.js";
+export type { PartPhysics } from "./part-physics.js";
+export type { SkirtPhysics } from "./skirt-physics.js";
 
 const semanticFields: Record<MotionParameterSemantic, keyof MotionState> = {
   "head-yaw": "headYaw",
@@ -157,38 +162,40 @@ function behaviorTime(behavior: ModelBehavior, timeSeconds: number): number {
   return ((timeSeconds % behavior.duration) + behavior.duration) % behavior.duration;
 }
 
-function trackValue(track: ModelBehavior["tracks"][number], timeSeconds: number): number {
+export function trackValue(track: ModelBehavior["tracks"][number], timeSeconds: number): number {
   const frames = track.keyframes;
   if (timeSeconds <= frames[0]!.time) return frames[0]!.value;
   if (timeSeconds >= frames.at(-1)!.time) return frames.at(-1)!.value;
-  for (let index = 0; index < frames.length - 1; index += 1) {
-    const left = frames[index]!;
-    const right = frames[index + 1]!;
-    if (timeSeconds <= right.time) {
-      const amount = eased((timeSeconds - left.time) / Math.max(1e-12, right.time - left.time), right.easing ?? "smoothstep");
-      return left.value * (1 - amount) + right.value * amount;
-    }
+  // Speech can contain tens of thousands of samples. Seek without scanning from frame zero.
+  let lo = 0, hi = frames.length - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (frames[mid]!.time < timeSeconds) lo = mid;
+    else hi = mid;
   }
-  return frames.at(-1)!.value;
+  const left = frames[lo]!, right = frames[hi]!;
+  if (timeSeconds === right.time) return right.value;
+  const amount = eased((timeSeconds - left.time) / Math.max(1e-12, right.time - left.time), right.easing ?? "smoothstep");
+  return left.value * (1 - amount) + right.value * amount;
 }
 
-function activeBehaviorValues(project: PuppetLoomProject, state: MotionState): {
-  parameters: Record<string, number>;
-  expressions: Record<string, number>;
-} {
-  const values = { parameters: {} as Record<string, number>, expressions: { ...(state.expressions ?? {}) } };
-  const index = modelIndexFor(project);
+function activeBehaviors(index: ModelIndex, state: MotionState) {
   const model = index.model;
   const active: Array<{ behavior: ModelBehavior; timeSeconds: number; weight: number }> = [];
   if (state.timeSeconds !== undefined) {
     for (const behavior of model.behaviors) if (behavior.autoplay) active.push({ behavior, timeSeconds: state.timeSeconds, weight: 1 });
   }
-  if (state.behavior) {
+  if (state.behavior && (state.behavior.weight ?? 1) > 0) {
     const behavior = index.behaviorsById.get(state.behavior.id);
     if (behavior) active.push({ behavior, timeSeconds: state.behavior.timeSeconds, weight: clamp(state.behavior.weight ?? 1, 0, 1) });
   }
+  return active;
+}
+
+function activeBehaviorValues(index: ModelIndex, state: MotionState, active: ReturnType<typeof activeBehaviors>, age = 0) {
+  const values = { parameters: {} as Record<string, number>, expressions: { ...(state.expressions ?? {}) } };
   for (const entry of active) {
-    const local = behaviorTime(entry.behavior, entry.timeSeconds);
+    const local = behaviorTime(entry.behavior, entry.timeSeconds-age);
     for (const track of entry.behavior.tracks) {
       const value = trackValue(track, local);
       if (track.target.kind === "parameter") {
@@ -200,11 +207,93 @@ function activeBehaviorValues(project: PuppetLoomProject, state: MotionState): {
   return values;
 }
 
+interface SecondaryHistory { skirt: SkirtHistory; parts: PartHistory }
+
+export function secondaryOutputs(model: AuthoringModel): string[] {
+  return [...model.skirtPhysics?.outputs.map(o => o.parameter) ?? [],
+    ...model.partPhysics?.responses.map(r => r.parameter) ?? [],
+    ...model.partPhysics?.contacts.flatMap(c => [c.x, c.y]) ?? []];
+}
+
+function applySecondary(project: PuppetLoomProject, index: ModelIndex, state: MotionState, active: ReturnType<typeof activeBehaviors>,
+  authored: ReturnType<typeof activeBehaviorValues>, resolved: Record<string, number>, history?: SecondaryHistory): void {
+  const { skirtPhysics: skirt, partPhysics: parts } = index.model;
+  if (!skirt && !parts) return;
+  const tuning = project.runtime?.secondaryMotionTuning;
+  const explicit = (id: string) => state.parameters?.[id] !== undefined || authored.parameters[id] !== undefined
+    || index.model.expressions.some(e => (authored.expressions[e.id] ?? 0) > 0 && e.parameters[id] !== undefined);
+  if (!history && secondaryOutputs(index.model).every(explicit)) return;
+  const inputs = [...skirt?.inputs ?? [], ...parts?.responses.flatMap(r => r.inputs) ?? []];
+
+  // Only replay tracks feeding the cloth. In particular never recurse through
+  // physics or scan speech/mesh keyframes when seeking through an animation.
+  const drivers = new Set(inputs.flatMap(input => "parameter" in input ? [input.parameter] : []));
+  const timelines = active.map(entry => ({ ...entry, behavior: { ...entry.behavior, tracks: entry.behavior.tracks.filter(track =>
+    track.target.kind === "parameter" ? drivers.has(track.target.id) :
+      index.model.expressions.some(e => e.id === track.target.id && Object.keys(e.parameters).some(id => drivers.has(id)))
+  ) } })).filter(entry => entry.behavior.tracks.length);
+  const offset = (id: string, values: ReturnType<typeof activeBehaviorValues>) => {
+    const p = index.parametersById.get(id)!;
+    const direct = state.parameters?.[id] ?? values.parameters[id];
+    if (direct !== undefined) return wrapped(direct, p) - p.default;
+    const field = p.semantic && semanticFields[p.semantic];
+    const base = field && state[field];
+    let value = wrapped(typeof base === "number" ? base : p.default, p);
+    for (const e of index.model.expressions) {
+      const target = e.parameters[id];
+      if (target !== undefined) value = wrapped(value + (target-p.default)*clamp(values.expressions[e.id] ?? 0, 0, 1), p);
+    }
+    return value-p.default;
+  };
+  // Replaying authored tracks at the host frame rate loses short impulses.
+  // Keep the exact timeline when there are no live inputs on top of it.
+  const live = !timelines.length || inputs.some(input => {
+    if ("joint" in input) return state.capture?.joints[input.joint] !== undefined;
+    const p = index.parametersById.get(input.parameter)!;
+    return state.parameters?.[p.id] !== undefined || (authored.parameters[p.id] === undefined
+      && (p.semantic && state[semanticFields[p.semantic]] !== undefined && state[semanticFields[p.semantic]] !== p.default
+        || index.model.expressions.some(e => state.expressions?.[e.id] !== undefined && e.parameters[p.id] !== undefined)));
+  });
+  const current = (id: string) => resolved[id]! - index.parametersById.get(id)!.default;
+  const replay: Array<ReturnType<typeof activeBehaviorValues>> = [];
+  const past = timelines.length ? (age: number) => {
+    const values = replay[Math.round(age*60)] ??= activeBehaviorValues(index, state, timelines, age);
+    return (id: string) => offset(id, values);
+  } : undefined;
+  if (skirt) {
+    for (const [id, amount] of solveSkirt(skirt, state, current, past, history?.skirt, live, tuning?.skirt)) {
+      if (explicit(id)) continue;
+      const p = index.parametersById.get(id)!;
+      resolved[id] = p.default + amount*(amount < 0 ? p.default-p.min : p.max-p.default);
+    }
+  }
+  if (parts) {
+    for (const [id, delta] of solveParts(parts, state, current, past, history?.parts, live, tuning)) {
+      if (explicit(id)) continue;
+      const p = index.parametersById.get(id)!;
+      resolved[id] = clamp(p.default + delta, p.min, p.max);
+    }
+    solveContacts(parts, resolved, index.parametersById, explicit, (pin, values) => {
+      const layer = project.layers.find(l => l.id === pin.layer)!;
+      const surface = evaluateLayerAuthoringParameters(project, layer, values);
+      return {
+        point: meshPointAtUv({ ...layer.mesh, points: surface.points }, pin.uv),
+        opacity: layer.visible === false ? 0 : clamp(layer.opacity * surface.opacityMultiplier, 0, 1)
+      };
+    });
+  }
+}
+
 export function resolveParameterValues(project: PuppetLoomProject, state: MotionState): Record<string, number> {
+  return resolveParameters(project, state);
+}
+
+function resolveParameters(project: PuppetLoomProject, state: MotionState, history?: SecondaryHistory): Record<string, number> {
   const resolved: Record<string, number> = {};
   const index = modelIndexFor(project);
   const model = index.model;
-  const behaviorValues = activeBehaviorValues(project, state);
+  const active = activeBehaviors(index, state);
+  const behaviorValues = activeBehaviorValues(index, state, active);
   for (const parameter of model.parameters) {
     const semanticField = parameter.semantic ? semanticFields[parameter.semantic] : undefined;
     const directSemanticValue = semanticField ? state[semanticField] : undefined;
@@ -233,6 +322,28 @@ export function resolveParameterValues(project: PuppetLoomProject, state: Motion
     const parameter = index.parametersById.get(parameterId);
     if (parameter) resolved[parameterId] = wrapped(value, parameter);
   }
+  // A parameter snapshot is later treated as explicit. Propagate the resolved
+  // bilateral value before sampling physics, leaving intentional winks intact.
+  if (project.runtime?.features?.asymmetricBlink) {
+    const global = model.parameters.find(p => p.semantic === "blink");
+    const blink = global ? resolved[global.id]! : state.blink;
+    for (const p of model.parameters) {
+      if (p.semantic !== "blink-left" && p.semantic !== "blink-right") continue;
+      const side = p.semantic === "blink-left" ? state.blinkLeft : state.blinkRight;
+      if (side !== undefined || state.parameters?.[p.id] !== undefined || behaviorValues.parameters[p.id] !== undefined) continue;
+      if (model.expressions.some(e => (behaviorValues.expressions[e.id] ?? 0) > 0 && e.parameters[p.id] !== undefined)) continue;
+      resolved[p.id] = wrapped(blink, p);
+    }
+  }
+  applySecondary(project, index, state, active, behaviorValues, resolved, history);
+  // A static pose represents the settled state. Runtime samples and Cubism probes
+  // explicitly supply the delayed channel and must not be overwritten.
+  for (const group of model.physics) {
+    if (group.id.startsWith("flex-follow-") && group.outputParameterId.startsWith("param-flex-")
+      && state.parameters?.[group.outputParameterId] === undefined) {
+      resolved[group.outputParameterId] = resolved[group.inputParameterId] ?? 0;
+    }
+  }
   return resolved;
 }
 
@@ -241,7 +352,7 @@ interface PhysicsAxis {
   velocity: number;
 }
 
-function orderedPhysics(groups: ModelPhysics[]): ModelPhysics[] {
+export function orderedPhysics(groups: ModelPhysics[]): ModelPhysics[] {
   const result: ModelPhysics[] = [];
   const visited = new Set<string>();
   const visit = (group: ModelPhysics): void => {
@@ -258,6 +369,7 @@ function orderedPhysics(groups: ModelPhysics[]): ModelPhysics[] {
 /** Stateful, deterministic runtime for authored parameter physics. */
 export class ModelPhysicsController {
   private readonly axes = new Map<string, PhysicsAxis>();
+  private readonly secondary = { skirt: new SkirtHistory(), parts: new PartHistory() };
   private lastTime: number | undefined;
 
   constructor(private readonly project: PuppetLoomProject) {
@@ -266,24 +378,37 @@ export class ModelPhysicsController {
 
   reset(): void {
     this.lastTime = undefined;
+    this.secondary.skirt.reset();
+    this.secondary.parts.reset();
     for (const axis of this.axes.values()) { axis.value = 0; axis.velocity = 0; }
   }
 
   sample(state: MotionState, timeSeconds = state.timeSeconds ?? 0): MotionState {
     const index = modelIndexFor(this.project);
     const model = index.model;
-    if (model.physics.length === 0) return { ...state, timeSeconds };
+    if (model.physics.length === 0 && !model.skirtPhysics && !model.partPhysics) return { ...state, timeSeconds };
     const delta = this.lastTime === undefined ? 1 / 60 : clamp(timeSeconds - this.lastTime, 1 / 240, 0.05);
     this.lastTime = timeSeconds;
-    const parameters = resolveParameterValues(this.project, { ...state, timeSeconds });
+    const parameters = resolveParameters(this.project, { ...state, timeSeconds }, this.secondary);
+    if (model.physics.length === 0) {
+      const overrides = { ...state.parameters };
+      for (const id of secondaryOutputs(model)) overrides[id] = parameters[id]!;
+      return { ...state, timeSeconds, parameters: overrides };
+    }
     for (const group of orderedPhysics(model.physics)) {
       const input = index.parametersById.get(group.inputParameterId)!;
       const output = index.parametersById.get(group.outputParameterId)!;
       const axis = this.axes.get(group.id)!;
       const target = ((parameters[input.id] ?? input.default) - input.default) * group.inputScale;
-      const acceleration = (target - axis.value) * group.response * group.response - 2 * group.damping * group.response * axis.velocity;
-      axis.velocity += acceleration * delta;
-      axis.value += axis.velocity * delta;
+      // Substep stiff or heavily damped springs on long frames. Keep the original
+      // update for established rigs in the stable range.
+      const steps = Math.max(1, Math.ceil(delta * group.response * Math.max(1, group.damping) / 0.65));
+      const step = delta / steps;
+      for (let j=0; j<steps; j++) {
+        const acceleration = (target - axis.value) * group.response * group.response - 2 * group.damping * group.response * axis.velocity;
+        axis.velocity += acceleration * step;
+        axis.value += axis.velocity * step;
+      }
       if (state.parameters?.[output.id] === undefined) parameters[output.id] = wrapped(output.default + axis.value * group.outputScale, output);
     }
     return { ...state, timeSeconds, parameters };
@@ -492,6 +617,12 @@ function evaluateLayerAuthoringParameters(project: PuppetLoomProject, layer: Lay
     binding.parameterIds.length === 2 && ["head-yaw", "head-pitch"].every(semantic =>
       binding.parameterIds.some(id => modelFor(project).parameters.some(parameter => parameter.id === id && parameter.semantic === semantic)))) : -1;
   const localWeights = bindingWeights.filter((_weights, index) => index !== headIndex);
+  // A flexible axis owns only its capsule. Suppress legacy generated lag
+  // pairs there, preserving authored pose and expression bindings.
+  const legacyPairs = layer.flexibleParts?.length ? bindings.map((b,i)=>i!==headIndex &&
+    /^agent-(?:front-hair-lag|backHair|ahoge|ears|headwear|topCloth|skirt|tail|accessory)-(?:direct|follow)-/.test(b.id)
+    ? bindingWeights[i] : undefined).filter((w): w is WeightedKeyform[]=>!!w) : [];
+  const coverage = legacyPairs.length ? prepareFlex(layer,project.canvas).coverage : undefined;
   const headWeights = headIndex >= 0 ? bindingWeights[headIndex] : undefined;
   const headSurface = headWeights ? {
     ...layer.mesh,
@@ -510,7 +641,13 @@ function evaluateLayerAuthoringParameters(project: PuppetLoomProject, layer: Lay
     let current = points[index] ?? { x: base.x, y: base.y };
     current.x = base.x;
     current.y = base.y;
-    for (const weights of localWeights) addSampledPoint(current, weights, "meshPointDeltas", index);
+    for (const weights of localWeights) {
+      if (coverage && legacyPairs.includes(weights)) {
+        const d={x:0,y:0};
+        addSampledPoint(d,weights,"meshPointDeltas",index);
+        addPoint(current,d,1-coverage[index]!);
+      } else addSampledPoint(current, weights, "meshPointDeltas", index);
+    }
     for (const weights of localWeights) {
       const transformed = transformPoint(current, layer.pivot, sampledTransform(weights));
       current.x = transformed.x;

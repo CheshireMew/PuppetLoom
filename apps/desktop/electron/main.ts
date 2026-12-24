@@ -15,7 +15,7 @@ import { RuntimeControlService } from "./runtime-control-service.js";
 import { RuntimeLogWriter } from "./runtime-log-writer.js";
 import { SpoutOutputService, type SpoutOutputOptions } from "./spout-output-service.js";
 import { runProjectWorker } from "./project-worker-client.js";
-import { visibleWindowBounds, WindowPreferencesStore, type StoredWindowBounds, type ViewerWindowPreference } from "./window-preferences.js";
+import { viewerDragPosition, visibleWindowBounds, WindowPreferencesStore, type StoredWindowBounds, type ViewerWindowPreference } from "./window-preferences.js";
 import { checkWindowsUpdate, downloadWindowsUpdate, installWindowsUpdate } from "./windows-updater.js";
 
 const electronDirectory = dirname(fileURLToPath(import.meta.url));
@@ -741,10 +741,19 @@ if (hasInstanceLock) app.whenReady().then(async () => {
     if (action !== "move") return;
     const drag = viewerWindowDrags.get(window.id);
     if (!drag) return;
-    const x = Math.round(drag.bounds.x + cursor.x - drag.cursor.x);
-    const y = Math.round(drag.bounds.y + cursor.y - drag.cursor.y);
-    const current = window.getBounds();
-    if (x !== current.x || y !== current.y) window.setPosition(x, y, false);
+    const target = viewerDragPosition(drag.bounds, drag.cursor, cursor);
+    if (!target) {
+      viewerWindowDrags.delete(window.id);
+      runtimeLog("viewer-drag-invalid-position", { id: window.id, cursor, start: drag.cursor });
+      return;
+    }
+    try {
+      const current = window.getBounds();
+      if (target.x !== current.x || target.y !== current.y) window.setPosition(target.x, target.y, false);
+    } catch (cause) {
+      viewerWindowDrags.delete(window.id);
+      runtimeLog("viewer-drag-cancelled", { id: window.id, ...target, error: String(cause) });
+    }
   });
   ipcMain.handle("viewer:pointer-target", (event) => {
     const window = ownerWindow(event);

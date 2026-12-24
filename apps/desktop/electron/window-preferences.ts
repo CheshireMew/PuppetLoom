@@ -91,6 +91,22 @@ export function projectWindowPreferenceKey(projectDirectory: string): string {
   return resolve(projectDirectory).toLocaleLowerCase();
 }
 
+type WindowPoint = Pick<StoredWindowBounds, "x" | "y">;
+
+// Pointer events can carry fractional screen coordinates. Electron takes
+// signed 32-bit integers, including on monitors to the left of the origin.
+function nativeCoordinate(value: number): number | undefined {
+  const rounded = Math.round(value);
+  if (!Number.isInteger(rounded) || rounded < -2147483648 || rounded > 2147483647) return undefined;
+  return rounded === 0 ? 0 : rounded;
+}
+
+export function viewerDragPosition(bounds: WindowPoint, start: WindowPoint, current: WindowPoint): WindowPoint | undefined {
+  const x = nativeCoordinate(bounds.x + (current.x - start.x));
+  const y = nativeCoordinate(bounds.y + (current.y - start.y));
+  return x === undefined || y === undefined ? undefined : { x, y };
+}
+
 export function visibleWindowBounds(
   candidate: Partial<StoredWindowBounds> | undefined,
   workAreas: StoredWindowBounds[],
@@ -125,8 +141,8 @@ export function visibleWindowBounds(
   }
   width = Math.round(width);
   height = Math.round(height);
-  const x = Math.round(Math.max(area.x, Math.min(requestedX, area.x + area.width - width)));
-  const y = Math.round(Math.max(area.y, Math.min(requestedY, area.y + area.height - height)));
+  const x = nativeCoordinate(Math.max(area.x, Math.min(requestedX, area.x + area.width - width))) ?? 0;
+  const y = nativeCoordinate(Math.max(area.y, Math.min(requestedY, area.y + area.height - height))) ?? 0;
   return { x, y, width, height };
 }
 

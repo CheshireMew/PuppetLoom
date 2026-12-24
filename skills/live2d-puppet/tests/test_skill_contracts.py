@@ -61,11 +61,16 @@ class SkillContractTests(unittest.TestCase):
             "references/source-art-and-layering.md",
             "references/see-through-local-deployment.md",
             "references/agent-review-and-repair.md",
+            "references/motion-and-coverage.md",
             "references/visual-rigging-rules.md",
+            "references/speech-and-articulation.md",
             "references/runtime-demonstration.md",
             "references/calibration-and-learning.md",
             "references/cubism-bridge-workflow.md",
             "scripts/invoke_puppetloom.ps1",
+            "scripts/check_source_review.mjs",
+            "scripts/rig_probe.mjs",
+            "scripts/rig_measurements.mjs",
             "scripts/acquire_layered_psd.ps1",
             "scripts/acquire_layered_psd.py",
             "scripts/finalize_psd_review.py",
@@ -75,10 +80,11 @@ class SkillContractTests(unittest.TestCase):
             "scripts/file_budget.py",
         ):
             self.assertIn(relative, self.skill)
+            self.assertTrue((ROOT / relative).is_file(), relative)
 
     def test_public_cli_loop_is_complete(self) -> None:
         combined = self.skill + self.workflow
-        for command in ("inspect", "create", "verify", "describe", "migrate", "render", "psd", "agent", "author", "actions", "extensions", "calibrate", "compare", "history", "restore", "evidence", "enhance", "record", "edit", "play", "runtime", "cubism"):
+        for command in ("source", "doctor", "inspect", "create", "verify", "describe", "migrate", "render", "psd", "agent", "author", "actions", "extensions", "calibrate", "compare", "history", "restore", "evidence", "enhance", "record", "edit", "play", "runtime", "cubism"):
             self.assertIn(command, combined)
             self.assertIn(f'"{command}"', self.wrapper)
 

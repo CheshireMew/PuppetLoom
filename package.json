@@ -17,6 +17,7 @@
     "test:unit": "npm run build -w @puppetloom/core && npm run build -w @puppetloom/renderer && vitest run --config vitest.config.ts packages",
     "test:integration": "npm run build && vitest run --config vitest.config.ts test",
     "test:e2e": "node scripts/run-electron-e2e.mjs",
+    "test:character-motion": "node scripts/check-character-motion.mjs",
     "test:real-project": "node scripts/run-real-project-e2e.mjs",
     "test:launcher": "node scripts/run-launcher-smoke.mjs",
     "test:spout": "npm run build && node scripts/run-spout-e2e.mjs",

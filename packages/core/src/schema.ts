@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { jointMotionKeys } from "./runtime-control.js";
 
 const pointSchema = z.object({ x: z.number().finite(), y: z.number().finite() });
 const rectSchema = z.object({ x: z.number().finite(), y: z.number().finite(), width: z.number().positive(), height: z.number().positive() });
@@ -32,6 +33,29 @@ const meshSchema = z.object({
     physicsRelease: z.array(z.number().min(0).max(1)).optional()
   }).optional()
 });
+const flexPoint = z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) }).strict();
+export const flexiblePartSchema = z.object({
+  id: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),
+  root: flexPoint, tip: flexPoint, path:z.array(flexPoint).min(1).max(32).optional(),
+  driver: z.enum(["head-yaw","head-pitch","head-roll","body-sway","body-pitch","body-roll"]),
+  mode: z.enum(["bend","hinge"]).default("bend"),
+  radiusPixels: z.number().positive().finite().optional(),
+  hold: z.number().min(0).max(0.95).default(0.12),
+  gravity: z.number().min(0).max(1).default(0.65),
+  inertiaDegrees: z.number().min(-60).max(60).default(10),
+  maxDegrees: z.number().positive().max(60).default(22),
+  response: z.number().min(1).max(30).default(9),
+  damping: z.number().min(0.1).max(2).default(0.76)
+}).strict().refine(p => Math.hypot(p.root.x - p.tip.x, p.root.y - p.tip.y) > 1e-6, "固定点与末端不能重合。").refine(p=>{
+  if(!p.path)return true;
+  const nodes=[p.root,...p.path,p.tip];
+  return p.mode==="bend" && nodes.slice(1).every((n,i)=>Math.hypot(n.x-nodes[i]!.x,n.y-nodes[i]!.y)>1e-6);
+},"弯曲路径只用于 bend，不能包含零长度分段。");
+const flexList = z.array(flexiblePartSchema).max(24);
+export const rigidRegionsSchema = z.array(z.object({
+  center: pointSchema, inner: z.number().finite().nonnegative(),
+  outer: z.number().finite().positive(), strength: z.number().min(0).max(1)
+}).strict().refine(r => r.inner < r.outer, "刚性区域的外半径必须大于内半径。")).max(64);
 const hairStrandSchema = z.object({
   id: z.string().min(1),
   root: pointSchema,
@@ -88,6 +112,7 @@ const semanticCageTriangleSchema = z.tuple([semanticCagePointIdSchema, semanticC
 const faceDepthLandmarkSchema = z.enum(["forehead", "noseRoot", "noseTip", "upperLip", "lowerLip", "chin"]);
 const faceDepthProfileSchema = z.object({
   kind: z.literal("semantic-depth-v1"),
+  contourBand:z.number().min(0).max(.35).optional(),
   points: z.array(z.object({
     id: faceDepthLandmarkSchema,
     position: z.number().min(0).max(1),
@@ -200,7 +225,113 @@ const modelBehaviorSchema = z.object({
     keyframes: z.array(behaviorKeyframeSchema).min(1)
   })).min(1)
 });
+const captureLayerIds = z.array(z.string().min(1));
+// A drawing may be shared by either arm. Anchors are normalized texture UVs.
+const armDrawing = z.object({
+  layer: z.string().min(1), start: pointSchema, end: pointSchema
+}).strict().refine(d=>Math.hypot(d.start.x-d.end.x,d.start.y-d.end.y)>.0001, "手臂拆件的两端不能重合。");
+const fingerDrawing = armDrawing.safeExtend({
+  // Base joint, in palm widths (lateral) and wrist-to-knuckle lengths (axial).
+  socket: pointSchema,
+  dorsal: armDrawing.optional(),
+  spread: z.number().min(-80).max(80),
+  length: z.number().positive().max(2),
+  radius: z.number().positive().max(.5)
+});
+const handDrawing = z.object({
+  face: armDrawing, edge: armDrawing, back: armDrawing,
+  width: z.number().positive().max(2), height: z.number().positive().max(2),
+  thumb: fingerDrawing, index: fingerDrawing, middle: fingerDrawing,
+  ring: fingerDrawing, little: fingerDrawing
+}).strict();
+const captureRigSchema = z.object({
+  // Canvas-normalized joints, in rest pose. A chain may own multiple sprites.
+  chains: z.array(z.object({
+    side: z.enum(["Left","Right"]),
+    kind: z.enum(["arm","leg"]),
+    root: pointSchema, hinge: pointSchema, end: pointSchema,
+    layers: captureLayerIds.min(1),
+    tips: captureLayerIds.default([]),
+    covers: captureLayerIds.default([]),
+    drawings: z.object({
+      upper: armDrawing, forearm: armDrawing, relaxed: armDrawing, palm: armDrawing,
+      hand: handDrawing.optional(),
+      sleeveParts: z.object({ skin:armDrawing, fabric:armDrawing, cuff:armDrawing, fabricOpacity:z.number().min(0).max(1).optional() }).strict().optional(),
+      mirror: z.boolean().default(false)
+    }).strict().optional(),
+    limits: z.tuple([z.number().positive().max(175),z.number().positive().max(145),z.number().positive().max(90)]),
+    frontOrder: z.number().finite().optional(),
+    sleeve: z.number().min(0).max(1).default(0)
+  }).strict()).min(1),
+  hems: z.array(z.object({
+    layer: z.string().min(1),
+    waist: pointSchema,
+    floor: z.number().positive().max(1),
+    spread: z.number().min(0).max(1)
+  }).strict().refine(h => h.floor > h.waist.y, "裙摆落地点必须低于腰线。")).default([]),
+  travel: z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) }),
+  responses: z.array(z.object({
+    input: z.enum([...jointMotionKeys,"handLeftOpen","handRightOpen","headYaw","headRoll","headPitch","bodySway","bodyRoll","bodyPitch"]),
+    parameter: z.string().min(1),
+    follow: z.number().finite().default(0),
+    drag: z.number().finite().default(0),
+    frequency: z.number().min(.2).max(15).default(3),
+    damping: z.number().min(.2).max(2).default(.78)
+  }).strict()).default([])
+}).strict();
+export type CaptureRig = z.infer<typeof captureRigSchema>;
+
+const skirtInput = {
+  axis: z.enum(["travel", "roll", "drop", "step"]),
+  weight: z.number().finite().min(-8).max(8)
+};
+const skirtPhysicsSchema = z.object({
+  frequency: z.number().min(.8).max(4),
+  damping: z.number().min(.4).max(.98),
+  inputs: z.array(z.union([
+    z.object({ ...skirtInput, parameter: z.string().min(1) }).strict(),
+    z.object({ ...skirtInput, joint: z.enum(jointMotionKeys) }).strict()
+  ])).min(1),
+  outputs: z.array(z.object({
+    parameter: z.string().min(1),
+    channel: z.enum(["swing", "lift", "tilt", "spread", "flutter", "overlap"]),
+    depth: z.number().min(0).max(1),
+    side: z.union([z.literal(-1), z.literal(0), z.literal(1)]),
+    gain: z.number().finite().min(-8).max(8)
+  }).strict()).min(1)
+}).strict();
+export type SkirtPhysics = z.infer<typeof skirtPhysicsSchema>;
+
+const partDrive = { follow: z.number().finite().min(-10).max(10), drag: z.number().finite().min(-10).max(10) };
+const surfacePin = z.object({
+  layer: z.string().min(1),
+  uv: z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) }).strict()
+}).strict();
+const partPhysicsSchema = z.object({
+  // Explicitly owned layers keep their parent transforms but skip procedural wind.
+  layers: z.array(z.string().min(1)),
+  attachments: z.array(z.object({ source: surfacePin, target: surfacePin }).strict()).optional(),
+  responses: z.array(z.object({
+    parameter: z.string().min(1),
+    part: z.enum(["frontHair", "backHair", "ahoge", "headwear", "ears", "topCloth", "tail", "accessory"]),
+    frequency: z.number().min(.8).max(10),
+    damping: z.number().min(.4).max(.98),
+    inputs: z.array(z.union([
+      z.object({ ...partDrive, parameter: z.string().min(1) }).strict(),
+      z.object({ ...partDrive, joint: z.enum(jointMotionKeys) }).strict()
+    ])).min(1)
+  }).strict()),
+  contacts: z.array(z.object({
+    source: surfacePin, target: surfacePin,
+    x: z.string().min(1), y: z.string().min(1)
+  }).strict())
+}).strict();
+export type PartPhysics = z.infer<typeof partPhysicsSchema>;
+
 export const authoringModelSchema = z.object({
+  captureRig: captureRigSchema.optional(),
+  skirtPhysics: skirtPhysicsSchema.optional(),
+  partPhysics: partPhysicsSchema.optional(),
   parameters: z.array(modelParameterSchema),
   deformers: z.array(modelDeformerSchema),
   bindings: z.array(modelBindingSchema),
@@ -239,6 +370,12 @@ const authoringOperationSchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("upsert-deformer"), deformer: modelDeformerSchema }),
   z.object({ op: z.literal("remove-deformer"), id: z.string().min(1), cascade: z.boolean().optional() }),
   z.object({ op: z.literal("set-layer-deformer"), layerId: z.string().min(1), deformerId: z.string().min(1).nullable() }),
+  z.object({ op: z.literal("set-flexible-parts"), layerId: z.string().min(1), parts: flexList }).strict(),
+  z.object({ op: z.literal("set-capture-rig"), rig: captureRigSchema.nullable() }).strict(),
+  z.object({ op: z.literal("set-skirt-physics"), rig: skirtPhysicsSchema.nullable() }).strict(),
+  z.object({ op: z.literal("set-part-physics"), rig: partPhysicsSchema.nullable() }).strict(),
+  z.object({ op: z.literal("set-rigid-regions"), layerId: z.string().min(1), regions: rigidRegionsSchema }).strict(),
+  z.object({ op: z.literal("set-hair-gravity"), layerId: z.string().min(1), strength: z.number().min(0).max(1) }).strict(),
   z.object({ op: z.literal("set-layer-head-pose"), layerId: z.string().min(1), mode: z.enum(["keyforms", "procedural"]) }),
   z.object({ op: z.literal("move-layer"), layerId: z.string().min(1), beforeLayerId: z.string().min(1).optional(), afterLayerId: z.string().min(1).optional() }),
   z.object({ op: z.literal("upsert-binding"), binding: modelBindingSchema }),
@@ -275,7 +412,7 @@ function validateMoveLayerOperations(
 }
 const authoringAuditSchema = z.object({
   version: z.literal(1),
-  changes: z.array(z.object({ collection: z.enum(["parameters", "deformers", "bindings", "expressions", "physics", "behaviors", "layers"]), id: z.string().min(1), kind: z.enum(["added", "removed", "updated"]), fields: z.array(z.string()) })).optional(),
+  changes: z.array(z.object({ collection: z.enum(["parameters", "deformers", "bindings", "expressions", "physics", "behaviors", "layers", "captureRig", "skirtPhysics", "partPhysics"]), id: z.string().min(1), kind: z.enum(["added", "removed", "updated"]), fields: z.array(z.string()) })).optional(),
   operations: z.array(authoringOperationSchema).min(1).max(200),
   previews: z.array(authoringPreviewSchema).max(12)
 }).superRefine(validateMoveLayerOperations);
@@ -356,6 +493,10 @@ export const puppetLoomProjectSchema = z.object({
         ahogeRoot: pointSchema.optional()
       }).optional(),
       hairStrands: z.array(hairStrandSchema).min(2).max(12).optional(),
+  hairGravity: z.number().min(0).max(1).optional(),
+  flexibleParts: flexList.optional(),
+      rigidRegions: rigidRegionsSchema.optional(),
+      mouthPart: z.enum(["rest", "cavity", "teeth", "tongue", "upperLip", "lowerLip"]).optional(),
       mesh: meshSchema,
       weights: z.object({ head: z.number(), body: z.number(), gaze: z.number(), physics: z.number() }),
       clipLayerId: z.string().optional(),
@@ -575,6 +716,47 @@ export const puppetLoomProjectSchema = z.object({
       semantics.add(parameter.semantic);
     }
   }
+  if (project.model.captureRig) {
+    const used = new Set<string>();
+    for (const [i, chain] of project.model.captureRig.chains.entries()) {
+      const path = ["model","captureRig","chains",i];
+      for (const id of [...chain.layers, ...chain.tips, ...chain.covers]) {
+        if (!ids.has(id) || used.has(id)) context.addIssue({ code:"custom",path,message:`动捕图层缺失或重复绑定：${id}` });
+        used.add(id);
+      }
+      if (chain.drawings) {
+        if (chain.kind!=="arm" || chain.layers.length!==1 || chain.tips.length)
+          context.addIssue({ code:"custom",path,message:"手臂拆件应替换单层完整手臂。" });
+        const {upper,forearm,relaxed,palm,sleeveParts,hand}=chain.drawings;
+        if (hand && !sleeveParts) context.addIssue({code:"custom",path,message:"分指绑定需要独立的前臂和腕口。"});
+        const sprites=[upper,forearm,relaxed,palm,...(sleeveParts ? [sleeveParts.skin,sleeveParts.fabric,sleeveParts.cuff] : [])];
+        if (hand) {
+          const digits=[hand.thumb,hand.index,hand.middle,hand.ring,hand.little];
+          if(new Set(digits.map(d=>d.layer)).size!==5)
+            context.addIssue({code:"custom",path,message:"五指应分别绑定五个独立图层。"});
+          sprites.push(hand.face,hand.edge,hand.back,...digits);
+          for (const d of digits) if (d.dorsal) sprites.push(d.dorsal);
+          if (new Set([hand.face.layer,hand.edge.layer,hand.back.layer]).size !== 3)
+            context.addIssue({code:"custom",path,message:"手心、掌侧和手背应使用不同图层。"});
+        }
+        for (const drawing of sprites) {
+          const source = drawing.layer;
+          if (!ids.has(source) || project.model.captureRig.chains.some(c=>[...c.layers,...c.covers,...c.tips].includes(source)))
+            context.addIssue({ code:"custom",path,message:`手臂拆件引用无效：${source}` });
+        }
+      }
+      for (const p of [chain.root,chain.end]) if (Math.hypot(p.x-chain.hinge.x,p.y-chain.hinge.y)<1e-5)
+        context.addIssue({ code:"custom",path,message:"动捕骨段长度不能为零。" });
+    }
+    for (const [i, hem] of project.model.captureRig.hems.entries()) {
+      if (!ids.has(hem.layer) || used.has(hem.layer))
+        context.addIssue({ code:"custom",path:["model","captureRig","hems",i],message:`裙摆图层缺失或重复绑定：${hem.layer}` });
+      used.add(hem.layer);
+    }
+    for (const [i, response] of project.model.captureRig.responses.entries()) {
+      if (!parameterIds.has(response.parameter)) context.addIssue({ code:"custom",path:["model","captureRig","responses",i],message:`动捕参数不存在：${response.parameter}` });
+    }
+  }
   const deformerIds = new Set<string>();
   for (let deformerIndex = 0; deformerIndex < project.model.deformers.length; deformerIndex += 1) {
     const deformer = project.model.deformers[deformerIndex]!;
@@ -654,6 +836,23 @@ export const puppetLoomProjectSchema = z.object({
       if (!parameter || value < parameter.min || value > parameter.max) context.addIssue({ code: "custom", path: ["model", "expressions", expressionIndex, "parameters", parameterId], message: "表情引用了不存在的参数或超出参数范围。" });
     }
   }
+  const flexIds = new Set<string>();
+  for (const [i, layer] of project.layers.entries()) {
+    const parts = layer.flexibleParts ?? [];
+    for (const [j, part] of parts.entries()) {
+      const path = ["layers", i, "flexibleParts", j];
+      if (flexIds.has(part.id)) context.addIssue({ code: "custom", path, message: "柔性部件 ID 必须在整个项目中唯一。" });
+      flexIds.add(part.id);
+      if (parts.length > 1 && !part.radiusPixels) context.addIssue({ code: "custom", path, message: "同层多条柔性轴须分别指定 radiusPixels。" });
+      if (part.inertiaDegrees) {
+        const group = project.model.physics.find(g => g.id === "flex-follow-" + part.id);
+        const input = project.model.parameters.find(p => p.semantic === part.driver);
+        if (!group || !input || group.inputParameterId !== input.id || group.outputParameterId !== "param-flex-" + part.id ||
+            group.response !== part.response || group.damping !== part.damping || group.inputScale !== 1 || group.outputScale !== 1)
+          context.addIssue({ code: "custom", path, message: "柔性部件与独立弹簧不匹配，请通过 set-flexible-parts 一起更新。" });
+      }
+    }
+  }
   const physicsIds = new Set<string>();
   const physicsOutputs = new Set<string>();
   for (let physicsIndex = 0; physicsIndex < project.model.physics.length; physicsIndex += 1) {
@@ -674,6 +873,63 @@ export const puppetLoomProjectSchema = z.object({
       }
       visited.add(current);
       current = project.model.physics.find((candidate) => candidate.inputParameterId === current)?.outputParameterId ?? "";
+    }
+  }
+  const skirt = project.model.skirtPhysics;
+  if (skirt) {
+    const drivers = new Set<string>();
+    for (const [i, input] of skirt.inputs.entries()) {
+      if (!("parameter" in input)) continue;
+      if (!parameterIds.has(input.parameter) || physicsOutputs.has(input.parameter)) {
+        context.addIssue({ code: "custom", path: ["model", "skirtPhysics", "inputs", i], message: "裙摆输入必须是已有的非物理驱动参数。" });
+      }
+      drivers.add(input.parameter);
+    }
+    for (const [i, output] of skirt.outputs.entries()) {
+      const id = output.parameter;
+      if (!parameterIds.has(id) || drivers.has(id) || physicsOutputs.has(id)
+        || project.model.physics.some(group => group.inputParameterId === id)
+        || project.model.captureRig?.responses.some(r => r.parameter === id)) {
+        context.addIssue({ code: "custom", path: ["model", "skirtPhysics", "outputs", i], message: "裙摆输出必须是独立的已有参数，不能重复驱动或形成反馈。" });
+      }
+      physicsOutputs.add(id);
+    }
+  }
+  const parts = project.model.partPhysics;
+  if (parts) {
+    const issue = (message: string) => context.addIssue({ code: "custom", path: ["model", "partPhysics"], message });
+    const parents = new Map<string,string>();
+    for (const {source, target} of parts.attachments ?? []) {
+      if (!ids.has(source.layer) || !ids.has(target.layer) || parents.has(target.layer)
+          || project.layers.some(l => l.id === source.layer && l.role === "iris")) issue("固定点图层缺失、重复或依赖眼球裁剪。");
+      parents.set(target.layer, source.layer);
+      const path = new Set<string>();
+      let next: string | undefined = target.layer;
+      while (next !== undefined) {
+        if (path.has(next)) { issue("固定点依赖形成循环。"); break; }
+        path.add(next);
+        next = parents.get(next);
+      }
+    }
+    if (parts.layers.some(id => !ids.has(id)) || new Set(parts.layers).size !== parts.layers.length) issue("自动跟随的图层缺失或重复。");
+    const drivers = new Set(skirt?.inputs.flatMap(s => "parameter" in s ? [s.parameter] : []));
+    for (const response of parts.responses) for (const s of response.inputs) {
+      if (!("parameter" in s)) continue;
+      if (!parameterIds.has(s.parameter) || physicsOutputs.has(s.parameter)) issue("跟随需要已有的非物理输入参数：" + s.parameter);
+      drivers.add(s.parameter);
+    }
+    const contactIds = new Set(parts.contacts.flatMap(c => [c.x, c.y]));
+    for (const contact of parts.contacts) {
+      const binds = (layer: string, id: string) => project.model!.bindings.some(b => b.target.kind === "layer" && b.target.id === layer && b.parameterIds.includes(id));
+      if (!ids.has(contact.source.layer) || !ids.has(contact.target.layer) || contact.source.layer === contact.target.layer
+        || !binds(contact.target.layer, contact.x) || !binds(contact.target.layer, contact.y)
+        || [...contactIds].some(id => binds(contact.source.layer, id))) issue("接触点需要独立的来源图层及目标图层的两个位移参数。");
+    }
+    for (const id of [...parts.responses.map(r => r.parameter), ...parts.contacts.flatMap(c => [c.x, c.y])]) {
+      if (!parameterIds.has(id) || drivers.has(id) || physicsOutputs.has(id)
+        || project.model.physics.some(p => p.inputParameterId === id) || project.model.captureRig?.responses.some(r => r.parameter === id))
+        issue("跟随输出缺失、重复驱动或形成反馈：" + id);
+      physicsOutputs.add(id);
     }
   }
   const behaviorIds = new Set<string>();
@@ -741,6 +997,9 @@ const layerCalibrationOverrideSchema = z.object({
   clipLayerId: z.string().min(1).nullable().optional(),
   secondaryAnchors: secondaryAnchorOverrideSchema.optional(),
   hairStrands: z.array(hairStrandSchema).min(2).max(12).optional(),
+  hairGravity: z.number().min(0).max(1).optional(),
+  flexibleParts: flexList.optional(),
+  rigidRegions: rigidRegionsSchema.optional(),
   weights: z.object({
     head: z.number().min(0).max(1).optional(),
     body: z.number().min(0).max(1).optional(),

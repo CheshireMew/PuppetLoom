@@ -35,6 +35,22 @@
 
 生成后实际打开完整原图和需要放大的关键区域，检查人物身份、角色设计、用户硬要求、唯一耳朵等解剖关系、线条与色块是否清楚、衣物和配饰的连接及前后关系是否成立，以及关键部位遮挡、裁切和背景混合。随机纹理、没有连接关系的装饰、重复器官和严重粘连都属于原图阶段的问题，不能期待 See-Through 或后期修层补救。Agent 可以报告客观可见问题，但用户对角色是否可爱、好看和方向是否正确拥有最终判断；每次只中性展示当前候选并等待反馈，不因自评失败就在同一轮自动连续生成。即使 Agent 认为画面可用，也不自行上传。是否重新生成仍由用户决定。不使用高饱和绿幕作为正式 See-Through 输入。
 
+## 先从动作推导拆件
+
+仅为用户要求的动作和镜头列出需要独立移动的结构。在现有任务说明或复核记录中写清“动作 → 随谁运动 → 固定区与自由端 → 会露出的遮挡区 → 需要的层”。让拆件方案能回答实际问题。
+
+| 目标 | 拆件时确认 | 候选回来看哪里 |
+| --- | --- | --- |
+| 转头并眨眼 | 刘海可让开，眼白、虹膜、睫毛按角色结构独立 | 被遮挡的眉尾和眼角是否有延展，眼睑是否会露底 |
+| 低头说话 | 下巴、脖子、领口和挂件的前后关系 | 下颌压向领口时的覆盖，闭嘴和张口是否对齐同一脸轴 |
+| 长发甩动 | 贴头区、左右侧束和后发分别确认连接处 | 被遮住的肩线、衣料和后颈是否补足，不能把隐藏延展当残片 |
+| 横向飘带或耳坠 | 固定结、转轴、柔软带身和刚性吊坠区分开 | 是否能从根到尖独立运动，哪些区域必须保持形状 |
+
+上述内容供 Agent 对照，不假定 See-Through 能读取定制拆件表。已有完整 PSD 直接核对实际图层，不强制重新分层。对特写先看局部原始有效尺寸、去掉留白后的可用细节、显示比例和图集缩放。放大画布不能恢复缺失的睫毛笔画。只有确实需要且任务允许时才单独补画、配准和试装。已有素材限定继续有效。
+
+拿到候选后把清单逐项对应到实际 PSD 层名与层路径，区分已具备、已有但粘连、确实缺失和因遮挡无法确定。创建后再对应稳定 layer ID，把事实带入 `agent specification` 现有字段。只交付 PSD 时停在静态观察与预计风险，不能声称动作已经验证。
+
+
 ## See-Through 分层
 
 默认网页入口是 [ModelScope See-Through](https://modelscope.cn/studios/ljsabc/See-Through/?st=1WIdxVcPQ8ylM43-0Vr14FQ)。原画确认后直接列出以下三个选择，不替用户暗中决定：
@@ -83,7 +99,31 @@ See-Through 返回的单层采用原画画布坐标和透明通道。复核、�
 
 最终 PSD 必须逐层单独检查，再检查完整重组。每个交付图层都要在高分辨率细节图中确认轮廓和内容，在 Alpha 图中确认透明结构，并对照原画判断是否完整；触碰画布四边或在缩略总览中尺寸很小的图层优先放大。PSD 能重新打开、画布尺寸正确、图层数量充足或整图看起来接近原画，都不能代替这项逐层检查。
 
+## 已有 source 素材任务
+
+使用 PuppetLoom 自带的素材任务交接多版候选时，可通过包装脚本调用以下命令。已有任务从对应步骤继续。单张 PSD 的既有 `acquire_layered_psd.ps1` 三档流程和 Photoshop 的 `psd repair/review/finalize` 各有自己的记录，复用现有流程，避免把同一个候选重复导入三次。
+
+```powershell
+& .\scripts\invoke_puppetloom.ps1 source prepare --reference $art --output $newTask --provider external --json
+& .\scripts\invoke_puppetloom.ps1 source review --task $newTask --psd $candidate --json
+```
+
+有拆件目标时给 prepare 加 `--plan $planJson`，例如 `{"parts":[{"id":"lash-l","role":"eyelash","side":"left","action":"闭眼","attachment":"内外眼角","reveal":"眼白下缘","region":[120,180,88,34],"targetPixels":[132,51]}]}`。region 是原画布像素 x、y、宽、高，name 可精确匹配图层名。看 assignments 中的实际层、未匹配、歧义或共用情况。required 默认为真。requiredScale 仅按该区域有色范围估算所需放大倍率，放大不能补回缺失的原画细节。
+
+局部修复给 review 加 `--repair $repairJson`，例如 `{"previous":1,"layerId":"layer-010-eyelash-left","region":[120,180,88,34]}`。用实际层 ID。检查 boards 的 rows，逐行看原画、上版与本次重组、两版目标层及周边层在浅深底的同位置裁片。实际导入的可见图层在指定范围外变化、指定区域没有修正或换层时先核对原因。多层重拆用普通 review。
+
+`external` 用于外部拆件，官方交接可选 `see-through-official`。准备任务只在本地保存参考与交接要求，不自动上传。按返回的 `reviewDirectory`、`candidate` 和任务中对应的 `index` 检查本版。退出码 4 仍有复核结果，先查 `blockers`。看过原画、分层和复合证据后才填决定与具体理由。
+
+```powershell
+& .\scripts\invoke_puppetloom.ps1 source finalize --task $newTask --review $index --decision $decision --note $note --json
+```
+
+可直接用于下一步的候选选 `ready`，还有阻断项或需要重新拆件时选 `needs-repair`。项目在 finalize 和 ready 时用该序号的 `candidateSha256` 核对任务内部候选。找不到候选或内容变化时停止沿用旧结论，重新 `source review` 并看新证据。不得修改历史记录使其匹配新文件。接手已定稿的旧任务进入创建前，用 `& .\scripts\invoke_puppetloom.ps1 source ready --task $newTask --review $index --json` 确认具体版本，取成功返回的 `candidate`，不凭任务总状态或外部原路径猜测。用户只要 PSD 时沿用下方三档交付，不能用二档任务状态代替。
+
+
 ## 下载后的验收
+
+**局部异常先定位归属。** 在同一画布坐标查看原图、候选重组、可疑层和相邻层的深浅背景。肩线上多一根黑线时，先找它跟着发束、肩带还是身体走。修前划定影响区域和需要保留的邻接线条，修后在同一位置看两版局部，再看整体和选区外的相邻轮廓。若邻接层也发生了变化，查清原因再定稿。只在可靠配准、确属同一笔画的不透明内部参考原色。透明边、遮挡补画、替代表情和重复发束不得按最近颜色或位置强行覆盖。
 
 脚本验证文件非空且以 PSD 签名 `8BPS` 开头。随后运行：
 

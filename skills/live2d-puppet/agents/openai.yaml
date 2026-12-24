@@ -1,4 +1,4 @@
 interface:
   display_name: "Live2D Puppet"
-  short_description: "让 Agent 用 PuppetLoom 制作、检查和校准角色"
-  default_prompt: "Use $live2d-puppet as an external Codex workflow: operate PuppetLoom through its CLI, run agent plan/apply for the whole model or the requested part, inspect every exact-revision comparison and motion artifact, and use the official Cubism bridge only when requested."
+  short_description: "用 PuppetLoom 拆件、拟合姿态、绑定柔性部件并比较运动"
+  default_prompt: "用 $live2d-puppet 处理我指定的角色和部位。先核对素材、现有版本和目标动作，按需通过 PuppetLoom CLI 制作。复查时用相同驱动对照修改前后，保留已认可的效果。只要求诊断时不要改项目。"

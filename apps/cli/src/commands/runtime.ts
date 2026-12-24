@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import {
+  jointMotionKeys,
   parseRuntimeControlRequest,
   parseRuntimeControlServiceRequest,
   parseRuntimeInputSession,
@@ -65,6 +66,7 @@ export function registerRuntimeCommands(program: Command): void {
     .option("--mouth-u <value>", "U 口型，0 到 1")
     .option("--mouth-e <value>", "E 口型，0 到 1")
     .option("--mouth-o <value>", "O 口型，0 到 1")
+    .option("--joint <name=value>", "可重复设置关节。palmTurnLeft/Right 从手背 -1 经侧掌 0 到掌心 1。palmSideLeft/Right 区分翻掌方向，小指侧近镜头为 -1，食指侧近镜头为 1。thumb、index、middle、ring、little 加 CurlLeft 或 CurlRight 从直 0 到弯 1。upperDepth、forearmDepth、footLift 加 Left 或 Right 为 0 到 1。其他关节为 -1 到 1", assignment, [])
     .option("--arm-left <value>", "左臂抬起，0 到 1")
     .option("--arm-right <value>", "右臂抬起，0 到 1")
     .option("--hand-left-x <value>", "左手横向，-1 到 1")
@@ -87,6 +89,7 @@ export function registerRuntimeCommands(program: Command): void {
       viewer: string; source: string; headYaw?: string; headPitch?: string; headRoll?: string; bodySway?: string; bodyPitch?: string; bodyRoll?: string;
       gazeX?: string; gazeY?: string; breath?: string; blink?: string; blinkLeft?: string; blinkRight?: string; browLeft?: string; browRight?: string;
       smile?: string; cheekPuff?: string; mouthOpen?: string; mouthA?: string; mouthI?: string; mouthU?: string; mouthE?: string; mouthO?: string;
+      joint?: string[];
       armLeft?: string; armRight?: string; handLeftX?: string; handLeftY?: string; handRightX?: string; handRightY?: string; handLeftOpen?: string; handRightOpen?: string;
       preset?: string; variant?: string[]; prop?: string[]; parameter?: string[]; expression?: string[];
       priority: string; blend: string; ttl?: string; url?: string; json?: boolean;
@@ -124,6 +127,11 @@ export function registerRuntimeCommands(program: Command): void {
           handLeftOpen: finiteOption(options.handLeftOpen, "hand-left-open", 0, 1),
           handRightOpen: finiteOption(options.handRightOpen, "hand-right-open", 0, 1)
         }).filter((entry): entry is [string, number] => entry[1] !== undefined)) as RuntimeMotionInput;
+        for (const [name,value] of Object.entries(assignments(options.joint, "joint") ?? {})) {
+          const joint = jointMotionKeys.find(key => key === name);
+          if (!joint) throw new PuppetLoomError("INVALID_INPUT", `未知关节 ${name}，可用 ${jointMotionKeys.join(", ")}`);
+          motion[joint] = value;
+        }
         const parameters = assignments(options.parameter, "parameter");
         const expressions = assignments(options.expression, "expression");
         const variants = variantAssignments(options.variant);

@@ -10,6 +10,9 @@
 
 用户只要求生成 PSD、测试 See-Through 或检查分层质量时，在保存原图副本、实际上传副本、PSD、预览、`inspect`、重组对照和 `accepted/accepted-with-repairs/rejected` 三档记录后停止。Agent 填写 `visual-review.json` 后必须通过 `acquire_layered_psd.ps1 -FinalizeReview` 校验并同步 `result.json`，不得手工维护两份互相独立的结论。不得创建项目、编写绑定规格或调用 `agent plan/apply`。只有用户明确要求继续制作角色且分层视觉验收成立，才把原图传给 `create --reference` 并进入后续 CLI 顺序。
 
+涉及拆件、更新 PSD 或补画时，按 `source-art-and-layering.md` 从目标动作核对固定点、可动片和遮挡延展。已有多版 source 任务按实际 review 序号取已复核的候选。创建后用 `describe` 把拆件清单落实到该项目的稳定图层，再填制作规格，缺项按原因处理。
+
+
 ## CLI 顺序
 
 统一通过 `scripts/invoke_puppetloom.ps1` 调用：
@@ -133,13 +136,15 @@
 & <skill>\scripts\invoke_puppetloom.ps1 actions apply --project E:\Puppets\Character --json
 ```
 
-逐项核对 `completed/not-present/needs-assets`，不能因为动作库命令成功就把缺素材部位说成完成。重复计划应无待写入变化；若它仍提出相同修改，先查项目 revision 和幂等性，不继续制造 revision。
+逐项核对 `completed/not-present/needs-assets/skipped`、`preserved` 和实际动作。默认 `daily` 保留原肢体动作。明确需要肢体试姿才用 `--profile extended`，已有专用绑定或多层手掌时跳过整肢模板。角色专用头身和肩眉控制见 `body-tracking.md`。计划和写入使用相同选项。重复计划应无待写入变化，若仍提出相同修改先查 revision 和幂等性。
 
 ## 视觉复核
 
+已有合成图或短动作出现异常时，按 `motion-and-coverage.md` 选择对应的已保存版本、图层和动作段。先复用已有对照，只有需要区分模型响应、局部物理输出或 UV 遗漏时才调用诊断工具。当前项目结构、资产与历史状态不明时可先用 `doctor --project <目录> --json`，它针对当前项目，不能替代旧版本对照或实际播放。
+
 始终查看准确 revision 的 `pose-sheet.png`、`motion-sheet.png`、每个 `focusComparisonSheet` 和 4×4 `focusMotionSheet`；只有需要定位单帧时才读取 `focusMotionManifest`，不能只读取路径或 JSON。需要新的高清证据时运行 `render --project <directory> --output <new-directory> --revision <n> --size 1080 --focus <part>`，并用 `play --project <directory> --revision <n>` 打开同一候选。打开新 revision 前关闭或明确替换旧角色窗口，不能让用户在多个过期窗口中猜哪个是当前结果。主姿态逐格检查中立、左右转、向上看、向下看和四个组合方向；动态进入、保持、退出确实影响判断且用户允许视频时，再运行 `record --project <directory> --output <new-directory> --mode autonomous --revision <n>`。secondary 证据必须证明主运动归零；若使用报告，其 `headAndBodyFrozen: true`，且头、身体、视线、呼吸、眨眼和嘴部极值都应为 0，再检查前后发、呆毛、耳朵、衣摆与尾巴的独立惯性。报告中的绝对项目路径、`baseProjectSha256`、`revision`、`currentRevisionAtStart` 和窗口比例必须匹配本次任务，不能拿旧进程、旧视频或文件名推测代替。放大查看脸缘、眼角、前发发梢、头皮/发饰边界和脖子连接，不能只看整张缩略图。
 
-`verify.valid`、13 个安全姿态和 Agent checks 只证明对应结构与安全条件，不证明自然，也不证明参数最终让画面产生了有效运动。修改后必须使用 from/to revision 的前后证据，并在准确 to revision 上检查允许的连续证据：目标部位应以源图像像素计产生可见连续变化，根部没有脱离，进入、保持、回正和回弹没有跳变，未点名区域及历史 accepted 结果没有明显退化。归一化数值改变或不到一个源像素的位移不能冒充“肉眼可见”。若参数存在但目标部位不动，或全绿检查下实际观感更差，本次结果仍失败；恢复旧 revision 后停止，不修改阈值掩盖结果。
+`verify.valid`、17 个安全姿态和 Agent checks 只证明对应结构与安全条件。修改后必须使用 from/to revision 的前后证据，并在准确 to revision 上检查允许的连续证据。目标部位应以源图像像素计产生可见连续变化，根部没有脱离，进入、保持、回正和回弹没有跳变，未点名区域及历史 accepted 结果没有明显退化。归一化数值改变或不到一个源像素的位移不能冒充“肉眼可见”。若参数存在但目标部位不动，或全绿检查下实际观感更差，本次结果仍失败。定位首次出错的环节，按已授权目标继续局部返修。需撤回时只恢复受影响的变化，保留其他已接受结果，不修改阈值掩盖问题。
 
 视觉异常先用摘要 `describe` 找稳定 ID，再运行 `describe --layer <id> --revision <n>`。顶点补丁使用输出中的完整 `delta`，不是在当前画面上重复累加；权重使用该顶点的当前绝对值。`alphaTopology.componentCount/components` 用于识别一个纹理中合并的头饰、双耳或其它分离部件，再决定是否需要多个锚点、局部权重或重新分层。坐标原点在画面左上，X 向右、Y 向下；`side` 是角色自身的解剖学左右，角色 left 通常位于画面右侧。不要直接改 `puppetloom.json`。
 
@@ -178,4 +183,4 @@
 
 候选结果先运行定向安全检查并展示准确 revision 的高清画面或角色窗口，不在用户看候选前先耗时跑完整回归或执行推送。用户接受后运行 `evidence --project <directory> --session <id> --status accepted`，再完成获准范围内的完整回归和发布操作。用户拒绝自动制作或人工校正时，运行 `history` 找出本次所有 session，分别用 `evidence --project <directory> --session <id> --status rejected` 标为 `rejected`，再 `restore --revision <最后接受的 revision> --base-revision <当前 revision>`，撤回应只涉及被拒绝的变化，并检查准确 revision 的恢复证据；用户已授权继续修复或提出新方向时按具体缺陷继续返修。恢复会保留新审计记录。
 
-运行角色用 `play --project <directory> --revision <n>`，明确检查的 revision，避免当前校准变化后仍观察旧窗口。不要为了演示而自动接入可选闭眼/嘴形；缺少它们时，眨眼和嘴部保持安全状态即可。完整项目交付前用新的项目内证据目录运行 `performance --project <directory> --output <new-directory> --revision <n> --json`。它会锁定准确 revision，在真实角色窗口分别测量活动态和暂停态，返回每轮 FPS、p95、p99、最差帧、40ms 以上长帧、直接渲染耗时和 `diagnosis.frameDropSource`；只有 `valid: true` 才通过，`ok: true` 只表示命令成功完成。固定 23 层 fixture、只看平均 FPS 或未注明 revision 的旧报告都不能替代本项目证据。完整项目交付前还要通过桌面端 `edit` 或 `play` 实际读取晋升后的规范绝对路径，并检查“最近项目”出现的是同一路径而不是迁移候选、旧副本或仓库外目录；CLI 创建成功但桌面端没有读取规范项目，不算完成项目交付。
+运行角色用 `play --project <directory> --revision <n>`，明确检查的 revision，避免当前校准变化后仍观察旧窗口。不要为了演示而自动接入可选闭眼/嘴形；缺少它们时，眨眼和嘴部保持安全状态即可。完整项目交付前用新的项目内证据目录运行 `performance --project <directory> --output <new-directory> --revision <n> --json`。它会锁定准确 revision，在真实角色窗口分别测量活动态和暂停态，返回每轮 FPS、p95、p99、最差帧、40ms 以上长帧、直接渲染耗时和 `diagnosis.frameDropSource`；只有 `valid: true` 才通过，`ok: true` 只表示命令成功完成。固定 23 层 fixture、只看平均 FPS 或未注明 revision 的旧报告都不能替代本项目证据。任务仅涉及软件维护、Skill 或只读试算时不启动桌面。若要交付完整角色窗口或编辑器，先确认当前允许的验证方式，在授权范围内通过桌面端 `edit` 或 `play` 实际读取晋升后的规范绝对路径，并检查“最近项目”出现的是同一路径而不是迁移候选、旧副本或仓库外目录；CLI 创建成功但桌面端没有读取规范项目，不算完成项目交付。

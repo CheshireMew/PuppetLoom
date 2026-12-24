@@ -1,10 +1,12 @@
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
   createModelAgentSpecificationTemplate,
   describeAuthoringProject,
   describeGeometry,
   inspectShape,
+  fitReferenceSet,
+  loadCalibrationDraft,
   previewAuthoringPatch,
   describeProject,
   loadCalibration,
@@ -28,6 +30,7 @@ import {
   type SecondaryModelAgentPart
 } from "@puppetloom/core";
 import type { Command } from "commander";
+import { registerLipSync } from "./lip-sync.js";
 import { print, run } from "../cli-support.js";
 
 export const modelAgentScopes = ["whole", "headFace", "eyes", "mouth", "frontHair", "backHair", "ahoge", "ears", "headwear", "body", "topCloth", "skirt", "tail", "accessory"] as const;
@@ -54,11 +57,14 @@ export function registerAuthoringCommands(program: Command): void {
     .command("plan")
     .description("分析现有项目自己的源 PSD，列出可追加的新绑定能力，不写入")
     .requiredOption("--project <project-dir>", "PuppetLoom 项目目录")
+    .option("--smooth-contour", "保留已有面部深度标记，让头部曲面在轮廓处平滑过渡")
+    .option("--flex <json>", "按当前修订中指定的挂点和轴线接入柔性部件，保留已有绑定")
+    .option("--gravity", "为没有配置重力的头发增加持续垂落，保留已有设置")
     .option("--torso-volume", "显式计划躯干体积曲线；默认不假定身体或服装需要体积")
     .option("--json", "输出 JSON")
-    .action(async (options: { project: string; torsoVolume?: boolean; json?: boolean }) => {
+    .action(async (options: { project: string; torsoVolume?: boolean; gravity?: boolean; smoothContour?:boolean; flex?:string; json?: boolean }) => {
       await run(async () => {
-        print(await planRigExtensionUpgrade(resolve(options.project), { includeTorsoVolume: options.torsoVolume === true }), options);
+        print(await planRigExtensionUpgrade(resolve(options.project), { includeTorsoVolume: options.torsoVolume === true, includeGravity: options.gravity === true, smoothContour:options.smoothContour===true, flex:options.flex?JSON.parse(await readFile(resolve(options.flex),"utf8")):undefined }), options);
       }, options);
     });
 
@@ -66,12 +72,16 @@ export function registerAuthoringCommands(program: Command): void {
     .command("apply")
     .description("把计划作为同一项目的新校准 revision 写入，并生成前后对比证据")
     .requiredOption("--project <project-dir>", "PuppetLoom 项目目录")
+    .option("--smooth-contour", "保留已有面部深度标记，让头部曲面在轮廓处平滑过渡")
+    .option("--flex <json>", "按当前修订中指定的挂点和轴线接入柔性部件，保留已有绑定")
+    .option("--gravity", "为没有配置重力的头发增加持续垂落，保留已有设置")
     .option("--torso-volume", "显式启用躯干体积曲线")
     .option("--json", "输出 JSON")
-    .action(async (options: { project: string; torsoVolume?: boolean; json?: boolean }) => {
+    .action(async (options: { project: string; torsoVolume?: boolean; gravity?: boolean; smoothContour?:boolean; flex?:string; json?: boolean }) => {
       await run(async () => {
         const directory = resolve(options.project);
-        const plan = await planRigExtensionUpgrade(directory, { includeTorsoVolume: options.torsoVolume === true });
+        if(await loadCalibrationDraft(directory)) throw new PuppetLoomError("REVISION_CONFLICT","升级前请处理当前草稿。");
+        const plan = await planRigExtensionUpgrade(directory, { includeTorsoVolume: options.torsoVolume === true, includeGravity: options.gravity === true, smoothContour:options.smoothContour===true, flex:options.flex?JSON.parse(await readFile(resolve(options.flex),"utf8")):undefined });
         if (!plan.patch) {
           print({ ok: true, upToDate: true, revision: plan.baseRevision, plan }, options);
           return;
@@ -82,6 +92,24 @@ export function registerAuthoringCommands(program: Command): void {
     });
 
   const author = program.command("author").description("供 Agent 检查和修改参数、关键形态与变形器");
+  registerLipSync(author);
+
+  author.command("fit-reference").description("从同画布标记拟合单层或多层头部姿态，生成待预览补丁")
+    .requiredOption("--project <directory>", "项目目录").requiredOption("--input <json>", "标记与姿态参考")
+    .requiredOption("--output <json>", "新补丁路径").option("--json", "输出 JSON")
+    .action(async (options: {project:string;input:string;output:string;json?:boolean}) => run(async () => {
+      const root=resolve(options.project), output=resolve(options.output);
+      const input=JSON.parse(await readFile(resolve(options.input),"utf8"));
+      const check=async () => {
+        if ((await loadCalibration(root)).revision !== input?.baseRevision || await loadCalibrationDraft(root))
+          throw new PuppetLoomError("REVISION_CONFLICT","请使用当前已保存的修订，并先处理草稿。");
+      };
+      await check();
+      const {patch,report}=fitReferenceSet(await loadProject(root),input);
+      await check();
+      if (report.status==="awaiting-visual-review") await writeFile(output,JSON.stringify(patch,null,2),{flag:"wx"});
+      print({...report,patch:report.status==="awaiting-visual-review"?output:null,saved:false},options);
+    },options));
 
   author.command("inspect-shape").description("导出准确原图坐标、单层纹理、网格和中立合成，供外部 Agent 标记结构")
     .requiredOption("--project <directory>", "项目目录").requiredOption("--layer <id>", "图层 ID")
@@ -127,32 +155,41 @@ export function registerAuthoringCommands(program: Command): void {
     });
 
   const actions = program.command("actions").description("建立并检查可由快捷键、CLI 和表演输入触发的标准表情与动作库");
+  type ActionOptions = { project: string; channels?: string; profile: "daily" | "extended"; json?: boolean };
+  async function planActions(options: ActionOptions) {
+    const directory = resolve(options.project);
+    const calibration = await loadCalibration(directory);
+    const project = await loadProject(directory);
+    const channels = options.channels ? JSON.parse((await readFile(resolve(options.channels), "utf8")).replace(/^\uFEFF/, "")) : {};
+    return planStandardPerformanceActions(project, calibration.revision, options.profile, channels);
+  }
 
   actions
     .command("plan")
-    .description("按真实图层与耳部铰点规划表情、肢体、耳朵和尾巴动作，并逐部位报告 completed/not-present/needs-assets，不写入项目")
+    .description("按现有素材和绑定规划日常动作，列出保留和跳过的部位，不写入项目")
+    .option("--profile <name>", "daily 日常动作，extended 另含适用的肢体试姿", "daily")
+    .option("--channels <json>", "给 action-listen 指定角色专用的头、身体和肩眉参数")
     .requiredOption("--project <project-dir>", "PuppetLoom 项目目录")
     .option("--json", "输出 JSON")
-    .action(async (options: { project: string; json?: boolean }) => {
+    .action(async (options: ActionOptions) => {
       await run(async () => {
-        const directory = resolve(options.project);
-        const [project, calibration] = await Promise.all([loadProject(directory), loadCalibration(directory)]);
-        print(planStandardPerformanceActions(project, calibration.revision), options);
+        print(await planActions(options), options);
       }, options);
     });
 
   actions
     .command("apply")
-    .description("以可回滚修订写入标准表情、点头、摇头、鞠躬、观察、挥手、踏步、眨眼、短句、耳朵轻弹和尾巴摇摆动作")
+    .description("以可回滚修订补齐动作，保留现有同名内容")
+    .option("--profile <name>", "与 actions plan 使用同一范围，daily 或 extended", "daily")
+    .option("--channels <json>", "与 actions plan 使用同一份角色参数对应表")
     .requiredOption("--project <project-dir>", "PuppetLoom 项目目录")
     .option("--json", "输出 JSON")
-    .action(async (options: { project: string; json?: boolean }) => {
+    .action(async (options: ActionOptions) => {
       await run(async () => {
         const directory = resolve(options.project);
-        const [project, calibration] = await Promise.all([loadProject(directory), loadCalibration(directory)]);
-        const plan = planStandardPerformanceActions(project, calibration.revision);
+        const plan = await planActions(options);
         if (!plan.patch) {
-          print({ ok: true, upToDate: true, revision: calibration.revision, plan }, options);
+          print({ ok: true, upToDate: true, revision: plan.baseRevision, plan }, options);
           return;
         }
         const result = await saveAuthoringPatch(directory, plan.patch);

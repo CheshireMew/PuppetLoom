@@ -787,7 +787,7 @@ function qualityChecks(
     },
     {
       id: "pose-safety",
-      label: "13 个静态姿态和连续滞后采样都通过网格安全检查",
+      label: `${poses.length} 个静态姿态和连续滞后采样都通过网格安全检查`,
       passed: poses.every((pose) => pose.passed) && lag.dynamicPoseFailures === 0,
       details: {
         staticPassed: poses.filter((pose) => pose.passed).length,
@@ -916,8 +916,11 @@ function operationId(operation: AuthoringOperation): string {
   if (operation.op === "upsert-deformer") return operation.deformer.id;
   if (operation.op === "upsert-expression") return operation.expression.id;
   if (operation.op === "upsert-behavior") return operation.behavior.id;
-  if (operation.op === "set-layer-deformer" || operation.op === "set-layer-head-pose") return operation.layerId;
+  if (operation.op === "set-rigid-regions" || operation.op === "set-layer-deformer" || operation.op === "set-layer-head-pose" || operation.op === "set-flexible-parts" || operation.op === "set-hair-gravity") return operation.layerId;
   if (operation.op === "move-layer") return operation.layerId;
+  if (operation.op === "set-capture-rig") return "captureRig";
+  if (operation.op === "set-skirt-physics") return "skirtPhysics";
+  if (operation.op === "set-part-physics") return "partPhysics";
   return operation.id;
 }
 

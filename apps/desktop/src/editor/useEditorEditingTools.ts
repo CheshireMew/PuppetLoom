@@ -12,6 +12,7 @@ import type {
   TorsoVolumeProfile
 } from "@puppetloom/core";
 import {
+  applyAuthoringOperations,
   applyCalibrationOverridesForPreview,
   defaultTorsoVolumeProfile,
   deformedPointsForPreview,
@@ -364,6 +365,11 @@ export function useEditorEditingTools({
   function setLayerProperty(patch: NonNullable<CalibrationOverrides["layers"]>[string]): void {
     if (!selectedLayer) return;
     if (patch.meshDensity || patch.meshDetail !== undefined) { setSelectedVertex(undefined); setSelectedVertices([]); }
+    if (project && patch.flexibleParts) {
+      const next = applyAuthoringOperations(project, [{ op: "set-flexible-parts", layerId: selectedLayer.id, parts: patch.flexibleParts }]);
+      commit(mergeCalibrationOverridesForPreview(pendingRef.current, { layers: { [selectedLayer.id]: patch }, model: next.model }), "flex:" + selectedLayer.id);
+      return;
+    }
     patchLayer(selectedLayer.id, patch);
   }
 

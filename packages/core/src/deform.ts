@@ -1,12 +1,17 @@
+import { applyCapturePose } from "./capture-rig.js";
+import { protectMesh, locallyDeformable, type LocalCorrection } from "./mesh-constraints.js";
+import { prepareFlex, solveFlex, type FlexMeasurement } from "./flex.js";
 import { clamp } from "./math.js";
 import { blinkPoint } from "./blink-geometry.js";
 import { applyLayerCollisionConstraints } from "./collision-constraints.js";
 import { characterMotionState } from "./character-state.js";
 import { constrainMotionState } from "./collision-constraints.js";
-import { evaluateLayerAuthoring, resolveMotionState } from "./model.js";
+import { evaluateLayerAuthoring, evaluateLayerAuthoringResolved, resolveMotionState } from "./model.js";
+import { meshPointAtUv } from "./mesh.js";
 import { applyCoherentPoseField } from "./pose-field.js";
 import { ahogeHingeWeight, frontHairSideGeometry } from "./front-hair-geometry.js";
 import {
+  waistSeams, waistInfluence,
   clothingBodyFollow,
   clothingSecondaryRelease,
   skirtElasticRelease,
@@ -216,13 +221,16 @@ function earHingeFor(layer: LayerBinding, base: Point): { pivot: Point; mirror: 
   return undefined;
 }
 
-function earMotionFor(layer: LayerBinding, base: Point, state: MotionState): { x: number; y: number } {
+function earMotionFor(layer: LayerBinding, base: Point, state: MotionState, semantic:boolean): { x: number; y: number } {
   const anatomicalSide = layer.role === "ear"
     ? layer.side
     : base.x < layer.bounds.x + layer.bounds.width * 0.5 ? "right" : "left";
-  if (anatomicalSide === "left") return { x: state.earLeftX ?? state.earX, y: state.earLeftY ?? state.earY };
-  if (anatomicalSide === "right") return { x: state.earRightX ?? state.earX, y: state.earRightY ?? state.earY };
-  return { x: state.earX, y: state.earY };
+  // A legacy semantic ear track is an explicit hinge rotation. Do not
+  // lose it when autonomous per-side twitches are also present.
+  const x=semantic?0:state.earX, y=semantic?0:state.earY;
+  if (anatomicalSide === "left") return { x: state.earLeftX ?? x, y: state.earLeftY ?? y };
+  if (anatomicalSide === "right") return { x: state.earRightX ?? x, y: state.earRightY ?? y };
+  return { x, y };
 }
 
 function hasSidePerspective(layer: LayerBinding): boolean {
@@ -297,14 +305,34 @@ function applyAuthoredHairStrands(
   if (vertexIndex === undefined) return false;
   const motion = preparedHairLayerMotion(frame, layer);
   if (!motion?.active) return false;
+  const {width,height}=frame.canvas;
+  const startX=point.x;
   for (const binding of vertexHairBindings(layer)[vertexIndex] ?? []) {
     const chain = motion.chains[binding.strandIndex];
     if (!chain) continue;
     const strandWeight = layerWeight * binding.ownership;
     const bend = chainValue(chain, "x", binding.release);
     const lift = chainValue(chain, "y", binding.release);
-    addLocalRotation(point, base, binding.strand.root, bend * motion.rotationScale * strandWeight, 1);
-    point.y += lift * faceHeight * motion.liftScale * strandWeight * binding.release;
+    const root=binding.strand.root;
+    const x=(base.x-root.x)*width, y=(base.y-root.y)*height;
+    const r=Math.hypot(x,y);
+    if(r<1e-6)continue;
+    // Resolve lift into a change of tangent and a bounded radial component
+    // in canvas pixels. Blend displacements from the same undeformed strand.
+    const dy=lift*faceHeight*height*motion.liftScale*binding.release;
+    const angle=bend*motion.rotationScale*height/width+clamp(x*dy/(r*r),-.16,.16);
+    const length=1+clamp(y*dy/(r*r),-.035,.015);
+    const c=Math.cos(angle)*length,s=Math.sin(angle)*length;
+    point.x+=((c-1)*x-s*y)*strandWeight/width;
+    point.y+=(s*x+(c-1)*y)*strandWeight/height;
+  }
+  // Limit inward swing only on the cheek side of a side lock. Keep its
+  // original overlap and allow outward movement without flattening bangs.
+  if(layer.role==="sideHair" && frame.faceCenter!==undefined) {
+    const side=Math.sign(base.x-frame.faceCenter), inward=(startX-point.x)*side;
+    const clearance=Math.max(0,Math.abs(base.x-frame.faceCenter)-frame.faceWidth*.4);
+    const travel=frame.faceWidth*.018+clearance*.52;
+    if(inward>0)point.x=startX-side*travel*Math.tanh(inward/travel);
   }
   // The authored strand system owns the whole layer, including pinned roots.
   // Returning true here prevents the legacy left/right chain from being
@@ -313,6 +341,8 @@ function applyAuthoredHairStrands(
 }
 
 export interface DeformationFrameContext {
+  canvas: PuppetLoomProject["canvas"];
+  faceCenter: number|undefined;
   state: MotionState;
   envelope: PuppetLoomProject["runtime"]["envelope"];
   faceWidth: number;
@@ -323,7 +353,26 @@ export interface DeformationFrameContext {
   pitch: number;
   headRoll: number;
   bodyRoll: number;
+  observeCorrection?: (event:LocalCorrection)=>void;
+  observeFlex?: (measurement: FlexMeasurement) => void;
+  seams:ReturnType<typeof waistSeams>;
+  semanticEars:boolean;
+  boundEars:Set<string>;
+  drivenLayers: Set<string>;
+  attachmentSurfaces?: Map<string, Point[]>;
   hairLayerMotion: WeakMap<LayerBinding, PreparedHairLayerMotion | null>;
+}
+
+const earCache=new WeakMap<object,{semanticEars:boolean;boundEars:Set<string>;drivenLayers:Set<string>}>();
+function earMetadata(p:PuppetLoomProject) {
+  const key=p.model??p;
+  const cached=earCache.get(key);
+  if(cached)return cached;
+  const ids=new Set(p.model?.parameters?.filter(v=>v.semantic==="ear-x"||v.semantic==="ear-y").map(v=>v.id));
+  const info={semanticEars:ids.size>0,boundEars:new Set(p.model?.bindings?.filter(b=>b.parameterIds.some(id=>ids.has(id))).map(b=>b.target.id)),
+    drivenLayers: new Set(p.model?.partPhysics?.layers)};
+  earCache.set(key,info);
+  return info;
 }
 
 /** Precomputes values shared by every vertex in one rendered frame. */
@@ -340,6 +389,9 @@ export function createDeformationFrameContext(project: PuppetLoomProject, resolv
     pitch: clamp(resolvedState.headPitch, -1, 1) * envelope.headPitch,
     headRoll: (clamp(resolvedState.headRoll, -1, 1) * envelope.headRollDegrees * Math.PI) / 180,
     bodyRoll: (clamp(resolvedState.bodyRoll, -1, 1) * envelope.bodyRollDegrees * Math.PI) / 180,
+    ...earMetadata(project),
+    seams:project.layers?waistSeams(project.layers):[],
+    canvas:project.canvas,faceCenter:project.anchors.nose?.x,
     hairLayerMotion: new WeakMap()
   };
 }
@@ -350,7 +402,11 @@ export function deformResolvedPoint(project: PuppetLoomProject, layer: LayerBind
   const bodyLayerWeight = layer.weights.body * vertexInfluence(layer, "body", vertexIndex, 1) * release;
   const headLayerWeight = layer.weights.head * vertexInfluence(layer, "head", vertexIndex, 1) * release;
   const gazeLayerWeight = layer.weights.gaze * vertexInfluence(layer, "gaze", vertexIndex, 1) * release;
-  const physicsLayerWeight = layer.weights.physics * vertexInfluence(layer, "physics", vertexIndex, 1) * release;
+  const legacy = layer.flexibleParts?.length && vertexIndex !== undefined
+    ? 1 - (prepareFlex(layer, project.canvas).coverage[vertexIndex] ?? 0) : 1;
+  const seam=layer.role==="topWear"||layer.role==="bottomWear"?waistInfluence(frame.seams,layer,base):0;
+  const physicsLayerWeight = frame.drivenLayers.has(layer.id) ? 0 :
+    layer.weights.physics * vertexInfluence(layer, "physics", vertexIndex, 1) * release * legacy*(1-seam);
   let point = output ?? { x: base.x, y: base.y };
   point.x = base.x;
   point.y = base.y;
@@ -366,7 +422,7 @@ export function deformResolvedPoint(project: PuppetLoomProject, layer: LayerBind
     const bodyWeight = bodyLayerWeight * bodyMotionInfluence(layer, base);
     const breath = clamp(state.breath, -1, 1);
     const bodyPitch = clamp(state.bodyPitch, -1, 1);
-    const breathWeight = breathInfluence(layer) * bodyLayerWeight;
+    const breathWeight = (breathInfluence(layer)*(1-seam)+.08*seam)*bodyLayerWeight;
     if (breathWeight > 0) {
       const scaleX = 1 + breath * envelope.breath * breathWeight;
       const scaleY = 1 + breath * envelope.breath * 0.28 * breathWeight;
@@ -385,7 +441,8 @@ export function deformResolvedPoint(project: PuppetLoomProject, layer: LayerBind
     const upperFollow = layer.role === "neck" ? 1 : isConnectedGarment ? garmentFollow : 1 - smoothstep01((localV - 0.08) / 0.92);
     if (layer.role === "neck" || layer.role === "topWear" || layer.role === "arm" || layer.role === "hand" || layer.role === "bottomWear") {
       point.x += bodyTurn * faceWidth * 0.012 * bodyWeight * upperFollow;
-      point.y += bodyTurn * (localU - 0.5) * faceHeight * 0.018 * bodyWeight * upperFollow;
+      const turnLever=(localU-.5)*(1-seam)+seam*clamp((base.x-bodyPivot.x)/faceWidth,-.5,.5);
+      point.y += bodyTurn * turnLever * faceHeight * 0.018 * bodyWeight * upperFollow;
       point.y += bodyPitch * faceHeight * 0.018 * bodyWeight * upperFollow;
       const pitchScale = 1 - bodyPitch * 0.012 * bodyWeight * upperFollow;
       point.x = bodyPivot.x + (point.x - bodyPivot.x) * pitchScale;
@@ -455,6 +512,16 @@ export function deformResolvedPoint(project: PuppetLoomProject, layer: LayerBind
     point.y += clamp(state.gazeY, -1, 1) * envelope.gazeY * eyeHeight * gazeLayerWeight;
   }
 
+  // Independent legacy actions must survive a disabled passive spring.
+  // Keep authored ear bindings authoritative and honor pins/painted masks.
+  if ((layer.role === "ear" || layer.role === "headwear") && frame.semanticEars
+      && (state.earX || state.earY) && !frame.boundEars.has(layer.id)) {
+    const hinge=earHingeFor(layer,base);
+    if (hinge) {
+      const gain=release*legacy*vertexInfluence(layer,"physics",vertexIndex,1)*(layer.weights.physics || 1);
+      addLocalRotation(point,base,hinge.pivot,(state.earY*hinge.mirror*20+state.earX*6)*gain,secondaryFree(layer,base,vertexIndex));
+    }
+  }
   if (physicsLayerWeight > 0) {
     const u = clamp((base.x - layer.bounds.x) / Math.max(1e-6, layer.bounds.width), 0, 1);
     const free = secondaryFree(layer, base, vertexIndex);
@@ -498,14 +565,14 @@ export function deformResolvedPoint(project: PuppetLoomProject, layer: LayerBind
       addLocalStretch(point, base, layer.pivot, headwearY * 0.32 * weight, free);
       const hinge = earHingeFor(layer, base);
       if (hinge) {
-        const ear = earMotionFor(layer, base, state);
+        const ear = earMotionFor(layer, base, state,frame.semanticEars);
         const flap = ear.y * hinge.mirror * 20 + ear.x * 6;
-        addLocalBend(point, base, hinge.pivot, flap * weight, free);
+        addLocalRotation(point, base, hinge.pivot, flap * weight, free);
       }
     } else if (layer.role === "ear") {
       const hinge = earHingeFor(layer, base);
-      const ear = earMotionFor(layer, base, state);
-      if (hinge) addLocalBend(point, base, hinge.pivot, (ear.y * hinge.mirror * 20 + ear.x * 6) * weight, free);
+      const ear = earMotionFor(layer, base, state,frame.semanticEars);
+      if (hinge) addLocalRotation(point, base, hinge.pivot, (ear.y * hinge.mirror * 20 + ear.x * 6) * weight, free);
     } else if (layer.role === "bottomWear" && layer.garmentStructure === "supported") {
       const clothChain = state.secondary?.skirt;
       const shellX = clothChain ? chainValue(clothChain, "x", 0.82) : state.clothX;
@@ -543,15 +610,18 @@ export function deformResolvedPoint(project: PuppetLoomProject, layer: LayerBind
     } else if (layer.role === "accessory") {
       const accessoryX = state.secondary ? chainValue(state.secondary.accessory, "x", free) : state.accessoryX * free;
       const accessoryY = state.secondary ? chainValue(state.secondary.accessory, "y", free) : state.accessoryY * free;
-      addLocalBend(point, base, layer.pivot, accessoryX * 2.7 * weight, 1);
-      point.y += accessoryY * faceHeight * 0.68 * weight;
+      const aspect=project.canvas.width/project.canvas.height;
+      const angle=(accessoryX*2.7/aspect+accessoryY*.68)*weight;
+      const x=(base.x-layer.pivot.x)*aspect,y=base.y-layer.pivot.y;
+      point.x+=((Math.cos(angle)-1)*x-Math.sin(angle)*y)/aspect;
+      point.y+=Math.sin(angle)*x+(Math.cos(angle)-1)*y;
     }
     if (layer.role === "frontHair") {
       const ahoge = ahogeHingeWeight(layer, base);
       const ahogeX = state.secondary ? chainValue(state.secondary.ahoge, "x", 1) : state.ahogeX;
       const ahogeY = state.secondary ? chainValue(state.secondary.ahoge, "y", 1) : state.ahogeY;
       const ahogePivot = layer.secondaryAnchors?.ahogeRoot ?? layer.pivot;
-      const hingeWeight = layer.weights.physics * release;
+      const hingeWeight = layer.weights.physics * release * legacy;
       addLocalRotation(point, base, ahogePivot, (ahogeX * 5.4 + ahogeY * 1.5) * hingeWeight, ahoge);
     }
   }
@@ -561,7 +631,21 @@ export function deformResolvedPoint(project: PuppetLoomProject, layer: LayerBind
 
 export function deformPoint(project: PuppetLoomProject, layer: LayerBinding, base: Point, state: MotionState, vertexIndex?: number): Point {
   const resolvedState = resolveMotionState(project, state);
-  return deformResolvedPoint(project, layer, base, createDeformationFrameContext(project, resolvedState), vertexIndex);
+  return posedVertex(project, layer, base, createDeformationFrameContext(project, resolvedState), vertexIndex);
+}
+
+function posedVertex(project: PuppetLoomProject, layer: LayerBinding, base: Point, frame: DeformationFrameContext, index?: number) {
+  if (frame.state.capture && index !== undefined) {
+    const authored = evaluateLayerAuthoring(project, layer, frame.state);
+    const points = authored.points.slice();
+    points[index] = base;
+    return deformedAuthoredPoints(project,layer,points,frame.state,frame)[index]!;
+  }
+  if (!locallyDeformable(layer) || index === undefined)
+    return deformResolvedPoint(project, layer, base, frame, index);
+  const authored = evaluateLayerAuthoring(project, layer, frame.state);
+  const points = authored.points.map((p,i) => deformResolvedPoint(project, layer, i === index ? base : p, frame, i));
+  return protectMesh(layer,solveFlex(project, layer, points, frame.state),undefined,project.canvas)[index]!;
 }
 
 /**
@@ -582,11 +666,11 @@ export function invertDeformedPoint(
   let current = { ...initial };
   const epsilon = 1e-5;
   for (let iteration = 0; iteration < 12; iteration += 1) {
-    const value = deformResolvedPoint(project, layer, current, frame, vertexIndex);
+    const value = posedVertex(project, layer, current, frame, vertexIndex);
     const error = { x: target.x - value.x, y: target.y - value.y };
     if (Math.hypot(error.x, error.y) < 1e-8) break;
-    const dx = deformResolvedPoint(project, layer, { x: current.x + epsilon, y: current.y }, frame, vertexIndex);
-    const dy = deformResolvedPoint(project, layer, { x: current.x, y: current.y + epsilon }, frame, vertexIndex);
+    const dx = posedVertex(project, layer, { x: current.x + epsilon, y: current.y }, frame, vertexIndex);
+    const dy = posedVertex(project, layer, { x: current.x, y: current.y + epsilon }, frame, vertexIndex);
     const j00 = (dx.x - value.x) / epsilon;
     const j10 = (dx.y - value.y) / epsilon;
     const j01 = (dy.x - value.x) / epsilon;
@@ -605,11 +689,66 @@ export function invertDeformedPoint(
   return current;
 }
 
+export function openEyeState(project:PuppetLoomProject,state:MotionState):MotionState{
+  const parameters={...state.parameters};
+  for(const param of project.model?.parameters??[]){
+    if(param.semantic==="blink"||param.semantic==="blink-left"||param.semantic==="blink-right")parameters[param.id]=0;
+  }
+  return {...state,blink:0,blinkLeft:0,blinkRight:0,parameters};
+}
+
+/** Legacy texture rigs move the pupil directly. Bound the gaze translation
+ * to the posed aperture, preserving the drawing and all relative distances.
+ * Geometry closures already use their own lid surface and moving clip. */
+function finalizeLayer(project:PuppetLoomProject,layer:LayerBinding,frame:DeformationFrameContext,points:Point[]) {
+  const state = frame.state;
+  let moved=applyLayerCollisionConstraints(project,layer,applyCapturePose(project,layer,state,points));
+  const attachments = project.model?.partPhysics?.attachments;
+  if (attachments?.length) {
+    // Match displacement rather than absolute position, preserving the painted
+    // overlap. Translate the entire child so the pin cannot stretch a metal link.
+    const surfaces = frame.attachmentSurfaces ??= new Map();
+    const pin = attachments.find(a => a.target.layer === layer.id);
+    if (pin) {
+      const parent = project.layers.find(l => l.id === pin.source.layer)!;
+      const surface = surfaces.get(parent.id) ?? deformedAuthoredPoints(project, parent,
+        evaluateLayerAuthoringResolved(project, parent, state).points, state, frame);
+      const a = meshPointAtUv(parent.mesh, pin.source.uv);
+      const b = meshPointAtUv({ ...parent.mesh, points: surface }, pin.source.uv);
+      const c = meshPointAtUv(layer.mesh, pin.target.uv);
+      const d = meshPointAtUv({ ...layer.mesh, points: moved }, pin.target.uv);
+      const dx = (b.x-a.x)-(d.x-c.x), dy = (b.y-a.y)-(d.y-c.y);
+      if (dx || dy) moved = moved.map(p => ({x:p.x+dx, y:p.y+dy}));
+    }
+    if (attachments.some(a => a.source.layer === layer.id)) surfaces.set(layer.id, moved);
+  }
+  if(layer.role!=="iris"||layer.blinkMode==="geometry"||!layer.clipLayerId||!layer.weights.gaze||
+    !(state.gazeX||state.gazeY)||!moved.length||layer.mesh.influences?.pin?.some(w=>w===1))return moved;
+  const white=project.layers.find(l=>l.id===layer.clipLayerId&&l.role==="eyeWhite");
+  if(!white)return moved;
+  // Compute gaze limits in the open socket. The closing eyelids may cover
+  // the iris without ever dragging it vertically.
+  const closing=layer.side==="left"?state.blinkLeft??state.blink:state.blinkRight??state.blink;
+  const mask=deformedPoints(project,white,closing?openEyeState(project,state):state);
+  if(!mask.length)return moved;
+  const correction=(axis:"x"|"y",padding:number,travel:number)=>{
+    const values=mask.map(p=>p[axis]),iris=moved.map(p=>p[axis]);
+    const a=Math.min(...values),b=Math.max(...values),margin=(b-a)*padding;
+    const lo=a-margin-Math.min(...iris),hi=b+margin-Math.max(...iris);
+    // A wrongly sized iris or bad neutral alignment needs an authoring fix.
+    if(lo>hi)return 0;
+    return clamp(clamp(0,lo,hi),Math.min(0,-travel),Math.max(0,-travel));
+  };
+  const dx=correction("x",.1599,state.gazeX*project.runtime.envelope.gazeX*layer.bounds.width*layer.weights.gaze);
+  const dy=correction("y",.1999,state.gazeY*project.runtime.envelope.gazeY*layer.bounds.height*layer.weights.gaze);
+  return dx||dy?moved.map(p=>({x:p.x+dx,y:p.y+dy})):moved;
+}
+
 export function deformedPoints(project: PuppetLoomProject, layer: LayerBinding, state: MotionState): Point[] {
   const resolvedState = resolveMotionState(project, constrainMotionState(project, characterMotionState(project, state)));
   const authored = evaluateLayerAuthoring(project, layer, resolvedState);
   const frame = createDeformationFrameContext(project, resolvedState);
-  return applyLayerCollisionConstraints(project, layer, authored.points.map((point, index) => deformResolvedPoint(project, layer, point, frame, index)));
+  return deformedAuthoredPoints(project, layer, authored.points, resolvedState, frame);
 }
 
 interface DeformedPointCacheEntry {
@@ -627,7 +766,7 @@ export function deformedPointsForPreview(project: PuppetLoomProject, layer: Laye
   const resolvedState = resolveMotionState(project, constrainMotionState(project, characterMotionState(project, state)));
   const authored = evaluateLayerAuthoring(project, layer, resolvedState);
   const frame = createDeformationFrameContext(project, resolvedState);
-  return applyLayerCollisionConstraints(project, layer, deformedPointsWithCache(project, layer, authored.points, resolvedState, frame, state, previewDeformedPointCache));
+  return finalizeLayer(project, layer, frame, deformedPointsWithCache(project, layer, authored.points, resolvedState, frame, state, previewDeformedPointCache));
 }
 
 function sameInfluenceArrays(left: MeshBinding["influences"], right: MeshBinding["influences"]): boolean {
@@ -652,6 +791,8 @@ function sameLayerDeformationInputs(left: LayerBinding, right: LayerBinding): bo
     && left.headwearPerspective === right.headwearPerspective
     && left.secondaryAnchors === right.secondaryAnchors
     && left.hairStrands === right.hairStrands
+    && left.hairGravity === right.hairGravity
+    && left.flexibleParts === right.flexibleParts
     && left.mesh.points.length === right.mesh.points.length
     && sameInfluenceArrays(left.mesh.influences, right.mesh.influences);
 }
@@ -665,6 +806,10 @@ function deformedPointsWithCache(
   cacheState: MotionState,
   cache: WeakMap<MotionState, Map<string, DeformedPointCacheEntry>>
 ): Point[] {
+  // A changed attachment or limiter can affect other vertices in the same strip.
+  if (locallyDeformable(layer)) {
+    return protectMesh(layer,solveFlex(project, layer, authoredPoints.map((p,i) => deformResolvedPoint(project, layer, p, frame, i)), resolvedState, frame.observeFlex),frame.observeCorrection,project.canvas);
+  }
   let byLayer = cache.get(cacheState);
   if (!byLayer) {
     byLayer = new Map();
@@ -704,12 +849,12 @@ export function deformedAuthoredPoints(
   for (let index = 0; index < authoredPoints.length; index += 1) {
     points[index] = deformResolvedPoint(project, layer, authoredPoints[index]!, frame, index, points[index]);
   }
-  return applyLayerCollisionConstraints(project, layer, points);
+  return finalizeLayer(project, layer, frame, protectMesh(layer,solveFlex(project, layer, points, resolvedState, frame.observeFlex),frame.observeCorrection,project.canvas));
 }
 
 /** Incremental authored deformation used by paused editor renderers. */
 export function deformedAuthoredPointsForPreview(project: PuppetLoomProject, layer: LayerBinding, authoredPoints: Point[], resolvedState: MotionState, frame = createDeformationFrameContext(project, resolvedState)): Point[] {
-  return applyLayerCollisionConstraints(project, layer, deformedPointsWithCache(project, layer, authoredPoints, resolvedState, frame, resolvedState, resolvedDeformedPointCache));
+  return finalizeLayer(project, layer, frame, deformedPointsWithCache(project, layer, authoredPoints, resolvedState, frame, resolvedState, resolvedDeformedPointCache));
 }
 
 export const neutralMotionState: MotionState = {

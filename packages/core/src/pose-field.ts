@@ -251,6 +251,19 @@ function surfaceFor(field: CoherentPoseField, role: SemanticRole): Surface {
   return { center: field.center, radiusX: field.radiusX, radiusY: field.radiusY };
 }
 
+/** A hard ellipsoid cut has an infinite depth derivative at the silhouette.
+ * A Hermite band joins the original surface and its exterior with matching
+ * first derivatives. Use the same projection for the mesh and cage anchors.
+ * Unversioned legacy profile values retain their authored silhouette. */
+function surfaceHeight(field:CoherentPoseField,radiusSquared:number){
+  const band=field.faceDepthProfile?.contourBand??0;
+  const t=1-radiusSquared;
+  if(!band||t>=band)return Math.sqrt(Math.max(0,t));
+  if(t<=-band)return 0;
+  const u=(t+band)/(2*band);
+  return Math.sqrt(band)*u*u*(2-u);
+}
+
 function surfaceProjectionProfile(
   field: CoherentPoseField,
   layer: LayerBinding,
@@ -279,7 +292,7 @@ function surfaceProjectionProfile(
   const nx = (base.x - surface.center.x) / surface.radiusX;
   const ny = (base.y - surface.center.y) / surface.radiusY;
   const radial = nx * nx + ny * ny;
-  const surfaceDepth = Math.sqrt(Math.max(0, 1 - Math.min(1, radial)));
+  const surfaceDepth = surfaceHeight(field,radial);
   const authoredDepth = faceDepthRoles.has(role) ? cachedFaceDepth(field, base, (ny + 1) * 0.5) : 0;
   const profile: SurfaceProjectionProfile = {
     sourceX: base.x,
@@ -428,12 +441,12 @@ function projectedCagePoint(
   const nx = (base.x - surface.center.x) / surface.radiusX;
   const ny = (base.y - surface.center.y) / surface.radiusY;
   const radial = nx * nx + ny * ny;
-  let z = Math.sqrt(Math.max(0, 1 - Math.min(1, radial)));
+  let z = surfaceHeight(field,radial);
   if (region === "face" && (id === "faceLeft" || id === "faceRight")) {
     const eyeCorner = cage.points[id === "faceLeft" ? "eyeLeftOuter" : "eyeRightOuter"].position;
     const eyeNx = (eyeCorner.x - surface.center.x) / surface.radiusX;
     const eyeNy = (eyeCorner.y - surface.center.y) / surface.radiusY;
-    const eyeZ = Math.sqrt(Math.max(0, 1 - Math.min(1, eyeNx * eyeNx + eyeNy * eyeNy)));
+    const eyeZ = surfaceHeight(field,eyeNx*eyeNx+eyeNy*eyeNy);
     z = z * 0.5 + eyeZ * 0.5;
   }
   let projected = projectedCoordinate(surface, nx, ny, z, yawAngle, pitchAngle, field.perspective);

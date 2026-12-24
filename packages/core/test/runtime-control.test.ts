@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseRuntimeControlRequest, parseRuntimeInputSession, RuntimeControlStore, type RuntimeViewerDescriptor } from "../src/runtime-control.js";
+import { armDepthKeys, fingerCurlKeys, jointMotionKeys, parseRuntimeControlRequest, parseRuntimeInputSession, RuntimeControlStore, type RuntimeViewerDescriptor } from "../src/runtime-control.js";
 
 function viewer(): RuntimeViewerDescriptor {
   return {
@@ -20,6 +20,27 @@ describe("runtime control protocol", () => {
     expect(() => parseRuntimeControlRequest({ version: 1, requestId: "bad", op: "set", viewerId: 7, source: { id: "camera", motion: { blink: -0.01 } } })).toThrow(/0 到 1/);
     expect(() => parseRuntimeControlRequest({ version: 1, requestId: "bad", op: "set", viewerId: 7, source: { id: "pointer", motion: { lookTargetStrength: -0.01 } } })).toThrow(/0 到 1/);
     expect(() => parseRuntimeControlRequest({ version: 1, requestId: "bad", op: "trigger", viewerId: 7, sourceId: "hotkey", behaviorId: "wave", expressionId: "happy" })).toThrow(/必须且只能/);
+  });
+
+  it("round-trips signed palms and independent curls and depths without adding them to older recordings", () => {
+    const motion = {
+      palmTurnLeft: -.6, palmTurnRight: .6, palmSideLeft: -.8, palmSideRight: .8,
+      ...Object.fromEntries([...fingerCurlKeys,...armDepthKeys].map((key,i)=>[key,i/13]))
+    };
+    expect(jointMotionKeys).toEqual(expect.arrayContaining(Object.keys(motion)));
+    const session = {
+      version: 1, id: "hands", recordedAt: "2026-08-20T00:00:00.000Z", durationMs: 100,
+      viewer: { projectDirectory: "A", projectName: "A", revision: 3 },
+      events: [motion,{wristLeft:.2}].map((value,i)=>({atMs:i*33,op:"set",source:{id:"camera",motion:value}}))
+    };
+    expect(parseRuntimeInputSession(session).events.map(event=>event.op==="set" && event.source.motion))
+      .toEqual([motion,{wristLeft:.2}]);
+    for (const key of [...fingerCurlKeys,...armDepthKeys]) {
+      expect(() => parseRuntimeControlRequest({
+        version: 1, requestId: "bad", op: "set", viewerId: 7,
+        source: {id:"camera",motion:{[key]:-.01}}
+      })).toThrow(/0 到 1/);
+    }
   });
 
   it("tracks independent sources, expires stale input, and releases deterministically", () => {

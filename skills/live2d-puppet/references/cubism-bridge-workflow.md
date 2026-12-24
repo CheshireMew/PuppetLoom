@@ -12,6 +12,35 @@
 
 返回 `awaiting-visual-review` 后，用 `node scripts/check-native-export.mjs <导出目录> <项目目录>` 运行本机官方 Core，对照顶点、透明度、UV、拓扑和实际导出图集的画面。在目标 Editor 中打开、检查和另存 CMO3，再通过 Editor 导出 MOC3；把其 model3 路径追加到上述命令，检查 `qa-editor` 中的九向与闭眼对照。不要重排图集后仍按原 UV 逐值比较。原画贴图位置与动作关键形必须分别保留，不能用变形后的默认网格反推原画位置。不能拿同一转换库自己读回成功，或只拿原纹理重画成功，代替真正导出文件的视觉验证。`cubism verify` 也不代表画面通过。
 
+### 发束交付与其他动态部件
+
+先查 `export-status.json` 的 `hair`。兼容字段 `hair.layers[].role` 也记录耳朵、头饰、衣裙、尾巴、配饰。新接入可用 `attachPixiDynamics` 或 `createDynamicsDriver`，也可沿用下方函数名。有可动的前发、侧发、后发或呆毛时，直接导出会在 CMO3 和 MOC3 里写入独立混合形变。保留同次导出的参数映射、动作、物理和 `puppetloom/hair` 目录。旧模型缺少形变时，按原修订重新导出到新目录。只换物理文件无法补回形变。若新导出也没有 `hair`，先查可见性、头发物理开关、固定权重及柔性部件是否已接管全部顶点。
+
+- **预制动作或待机**。从 model3 播放登记的 Motion3，保留 Physics3。动作已有对应的混合形变曲线。没有自动播放动作时会补 `PuppetLoomHairIdle`，并注册为 `Idle`。每一帧保留原有轨迹。循环重播时由宿主从上一帧淡入，时长见 `hair.motions[].loopFadeInSeconds`。保留参数状态并开启循环淡入，避免硬重置。
+- **面捕、指针或任意实时输入**。在可信的本次导出目录中加载 `puppetloom/hair/driver.mjs`。Pixi 的 `Live2DModel` 加载后调用一次 `const hair = attachPixiHair(model)`，卸载前 `hair.detach()`。自行控制 Web Core 时改用 `const hair = createHairDriver(model)`，每帧按动作和输入、物理、`hair.update(累计秒数)`、`model.update()` 的顺序执行。暂停时冻结时间，重播时 `hair.reset()` 并从零计时。两种接法选一种。实时驱动覆盖程序化形变曲线值，保留头身和物理参数。只支持标准文件的宿主可以播放预制动作，自由跟踪时无法靠 Physics3 单独恢复每束风动和随机呆毛。
+
+### 导出后的运动对照
+
+PuppetLoom 原生导出可在无界面的本机 Web Core 与 Pixi 物理框架中复测。使用本机已有且与模型兼容的 live2dcubismcore.min.js 和 pixi-live2d-display/dist/cubism4.js 路径，也可用 PUPPETLOOM_CUBISM_CORE、PUPPETLOOM_CUBISM_FRAMEWORK。缺少宿主时明确写明未实测。
+
+```powershell
+& .\scripts\invoke_puppetloom.ps1 cubism compare-motion --project $project --export $exportDir --layer $layerId --clip stop --hair-mode live --core $webCore --framework $pixiCubism --json
+& .\scripts\invoke_puppetloom.ps1 cubism compare-motion --project $project --export $exportDir --layer $layerId --motion $motionId --core $webCore --framework $pixiCubism --json
+```
+
+工具按同一修订加载源工程和导出的实际模型。每次指定一种输入。`--clip` 和 `diagnose motion` 共用动作，默认在有发束驱动时自动运行导出的 JS。用 `--hair-mode off` 保留模型和物理，仅关闭程序化驱动，便于对照。`--motion` 取 `hair.motions[].id`，默认用宿主直接播放原生曲线，不加载实时驱动。需要比较实时覆盖效果时显式指定 `--hair-mode live`。
+
+新选项 `--dynamics-mode` 和 `--hair-mode` 用法相同。对照眼睛时用实际登记的 `--motion action-double-blink`，单测 `--clip blink` 会同时写左右眼。对照两态口型用 `--motion action-short-talk` 查闭嘴和张嘴两层，分别看 `outsideOpacityTolerance` 和 `notBothVisible`。两端都隐藏的时段无需比较顶点。
+
+先查 `hairMode`、`hairParameters` 和 `notBothVisible`。报告真实顶点总偏差 `playbackPixels` 和超过原导出容差的帧段 `outsidePlaybackTolerance`。程序化运动原幅度见 `proceduralMotionPixels`，扣除宿主实际形变参数后剩余的差异见 `unparameterizedMotionPixels`。再用 `parentMotionPixels`、`physicsOutputErrors`、`physicsEffectPixels` 和 `geometryAtHostParametersPixels` 区分主动作、弹簧与网格插值。峰值可能出现在不同帧，不要相加。循环动作先比较完整首轮，再看 `loop.boundaryStepPixels` 和 `loop.frameStepPixels` 判断重播是否突跳。循环播放会重复风动，需要持续变化时接实时驱动。`--preview-physics` 只在内存试算新版物理映射，不能算作旧文件实际表现。其他宿主按目标环境验收。
+
+用户需要运行模型或反馈导出后动作不同，再按交付目标选择相关动作。原生和桥接路径都从最终 model3 实际引用的 moc3、图集和 physics3 取证。先核对源 revision、实际参数映射、默认值、正负方向、缩放、眨眼开闭约定及左右绑定。原生导出的参数 ID 和数值单位可能与标准示例不同，按本次映射转换输入，不能硬套 ParamAngleX，也不能把同一份数值直接送进两个模型。
+
+先看不带物理的中立、半程、端点和目标组合，定位眼皮、嘴和脸部造型。若只有导出后缺线，按图集真实放置位置看该层纹理、UV 三角形及裁剪关系。两边恰好少了同一笔时要回查源纹理，参见 `motion-and-coverage.md`。源项目的局部 UV 工具不能检验 MOC3 内部缓冲。
+
+运动验证使用实际加载 physics3 的目标宿主。选择源模型能复现的同一段歪头、急停或说话动作，统一时间步、预热、画幅和实际输入，排除宿主自动眨眼、随机待机与额外面捕。不要把源模型算好的物理输出当成输入。看发根、发梢相对摆幅、峰值时间、停止后回正，以及眨眼和口型叠加。程序化风动和弹簧转换可能有差异，输入被截断、通道缺失和物理未加载分别报告。只有手动试看时注明定性观察。Core 静态采样、目录验证和源项目的离线诊断都无法单独证明目标宿主的物理表现。若用户只要工程文件，按工程范围验收。
+
+
 以下章节仅描述原有 Editor API 交接路线，不能把其顶点写入限制套用到直接编码导出。
 
 

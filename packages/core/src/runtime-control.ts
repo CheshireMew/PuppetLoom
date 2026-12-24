@@ -1,7 +1,23 @@
 import { PuppetLoomError } from "./errors.js";
 import type { CharacterProductionConfig, CharacterStateSelection } from "./types.js";
 
+export const fingerCurlKeys = [
+  "thumbCurlLeft", "indexCurlLeft", "middleCurlLeft", "ringCurlLeft", "littleCurlLeft",
+  "thumbCurlRight", "indexCurlRight", "middleCurlRight", "ringCurlRight", "littleCurlRight"
+] as const;
+export const handJointKeys = ["palmTurnLeft", "palmTurnRight", "palmSideLeft", "palmSideRight", ...fingerCurlKeys] as const;
+export const armDepthKeys = ["upperDepthLeft", "upperDepthRight", "forearmDepthLeft", "forearmDepthRight"] as const;
+export const jointMotionKeys = [
+  ...handJointKeys, ...armDepthKeys,
+  "forearmLeftX", "forearmLeftY", "forearmRightX", "forearmRightY",
+  "shoulderLeft", "elbowLeft", "wristLeft", "shoulderRight", "elbowRight", "wristRight",
+  "hipLeft", "kneeLeft", "ankleLeft", "footLiftLeft", "hipRight", "kneeRight", "ankleRight", "footLiftRight",
+  "pelvisX", "pelvisDrop", "spineLean", "footShiftLeft", "footShiftRight"
+] as const;
+export type JointKey = typeof jointMotionKeys[number];
+
 export const runtimeMotionInputKeys = [
+  ...jointMotionKeys,
   "headYaw", "headPitch", "headRoll",
   "bodySway", "bodyPitch", "bodyRoll",
   "gazeX", "gazeY", "breath", "blink", "mouthOpen",
@@ -14,6 +30,8 @@ export const runtimeMotionInputKeys = [
 
 export type RuntimeMotionInputKey = typeof runtimeMotionInputKeys[number];
 export type RuntimeMotionInput = Partial<Record<RuntimeMotionInputKey, number>>;
+const unitIntervalKeys = [...fingerCurlKeys, ...armDepthKeys, "footLiftLeft", "footLiftRight",
+  "blink", "mouthOpen", "lookTargetStrength"] as const;
 
 export interface RuntimeBehaviorControl {
   id: string;
@@ -234,13 +252,10 @@ export function parseRuntimeControlRequest(value: unknown): RuntimeControlReques
   }
   if (input.op === "set") {
     const source = record(input.source, "source");
-    const rawMotion = optionalNumbers(source.motion, "source.motion", new Set(runtimeMotionInputKeys), -1, 1) as RuntimeMotionInput | undefined;
-    const motion = rawMotion && {
-      ...rawMotion,
-      ...(rawMotion.blink === undefined ? {} : { blink: finite(rawMotion.blink, "source.motion.blink", 0, 1) }),
-      ...(rawMotion.mouthOpen === undefined ? {} : { mouthOpen: finite(rawMotion.mouthOpen, "source.motion.mouthOpen", 0, 1) }),
-      ...(rawMotion.lookTargetStrength === undefined ? {} : { lookTargetStrength: finite(rawMotion.lookTargetStrength, "source.motion.lookTargetStrength", 0, 1) })
-    };
+    const motion = optionalNumbers(source.motion, "source.motion", new Set(runtimeMotionInputKeys), -1, 1) as RuntimeMotionInput | undefined;
+    if (motion) for (const key of unitIntervalKeys) {
+      if (motion[key] !== undefined) finite(motion[key], `source.motion.${key}`, 0, 1);
+    }
     const parameters = optionalNumbers(source.parameters, "source.parameters");
     const expressions = optionalNumbers(source.expressions, "source.expressions");
     const selectedCharacterState = characterState(source.characterState);

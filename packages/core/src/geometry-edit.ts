@@ -1,4 +1,5 @@
 import { geometryEditOperationSchema } from "./schema.js";
+import { safeBendScale } from "./bend-limit.js";
 import { compileShapeGuide } from "./shape-guides.js";
 import type { GeometryEditOperation, GeometrySelection, Point, PuppetLoomProject } from "./types.js";
 
@@ -44,21 +45,9 @@ function topology(pointCount: number, triangles: number[]): { neighbors: Set<num
   return { neighbors, boundary };
 }
 
-/** Triangle area is quadratic during linear interpolation: check its actual minimum, not a few frames. */
-function assertGuideTopology(rest: Point[], target: Point[], triangles: number[]): void {
-  const cross = (a: Point, b: Point) => a.x * b.y - a.y * b.x;
-  const subtract = (a: Point, b: Point) => ({ x: a.x - b.x, y: a.y - b.y });
-  for (let i = 0; i < triangles.length; i += 3) {
-    const [a, b, c] = triangles.slice(i, i + 3) as [number, number, number];
-    const u = subtract(rest[b]!, rest[a]!), v = subtract(rest[c]!, rest[a]!);
-    const du = subtract(subtract(target[b]!, target[a]!), u), dv = subtract(subtract(target[c]!, target[a]!), v);
-    const area = cross(u, v);
-    if (Math.abs(area) < 1e-16) continue;
-    const sign = Math.sign(area), A = cross(du, dv) * sign, B = (cross(du, v) + cross(u, dv)) * sign, C = Math.abs(area);
-    const samples = [C, A + B + C];
-    if (A > 0) { const t = -B / (2 * A); if (t > 0 && t < 1) samples.push(A * t * t + B * t + C); }
-    if (Math.min(...samples) <= C * 1e-8) throw new Error(`目标修形会使三角形 ${i / 3} 在过渡中翻折或退化；调整目标、影响范围或网格后重试。`);
-  }
+function assertGuideTopology(rest: Point[], target: Point[], triangles: number[], floor = 1e-8): void {
+  const { scale, triangle } = safeBendScale(rest, target, triangles, floor);
+  if (scale < 1) throw new Error(`目标修形会使三角形 ${triangle} 在过渡中翻折或退化；当前方向的安全增量上限为 ${Math.floor(scale*10000)/100}%，请调整目标、影响范围或网格。`);
 }
 
 /** Mutates only the selected existing keyform inside the caller's isolated authoring transaction. */
@@ -128,9 +117,20 @@ export function transformKeyform(project: PuppetLoomProject, raw: GeometryEditOp
     });
   }
   // Preserve untouched sparse entries exactly, including explicit zero values.
-  if (operation.transforms.some(t => t.kind === "fit-landmarks" || t.kind === "curve-warp")) {
+  const bending = operation.transforms.some(t => t.kind === "bend");
+  if (bending || operation.transforms.some(t => t.kind === "fit-landmarks" || t.kind === "curve-warp")) {
     const target = rest.map((p, i) => ({ x: p.x + deltas[i]!.x, y: p.y + deltas[i]!.y }));
-    assertGuideTopology(rest, target, triangles);
+    if (bending) for (let axis = 0; axis < keyform.values.length; axis++) {
+      const line = binding.keyforms.filter(k => k.values.every((v,i) => i === axis || v === keyform.values[i]))
+        .sort((a,b) => a.values[axis]! - b.values[axis]!);
+      const index = line.indexOf(keyform);
+      for (const neighbor of [line[index-1], line[index+1]]) {
+        if (!neighbor) continue;
+        const source = rest.map((p,i) => ({ x: p.x + (neighbor[field]?.[i]?.x ?? 0), y: p.y + (neighbor[field]?.[i]?.y ?? 0) }));
+        assertGuideTopology(source, target, triangles, 0.08);
+      }
+    }
+    assertGuideTopology(rest, target, triangles, bending ? 0.08 : 1e-8);
     assertGuideTopology(rest.map((p, i) => ({ x: p.x + (original[String(i)]?.x ?? 0), y: p.y + (original[String(i)]?.y ?? 0) })), target, triangles);
   }
   const result = { ...original };

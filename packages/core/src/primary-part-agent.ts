@@ -447,13 +447,14 @@ function checksFor(part: PrimaryModelAgentPart, before: PuppetLoomProject, propo
   if (part === "mouth") {
     const variants = new Set(layers.filter((layer) => layer.opacity > 0).map((layer) => layer.mouthVariant ?? "closed"));
     const hasSlight = variants.has("slight");
+    const articulated = layers.some(l => l.mouthPart === "cavity");
     const sampleValues = hasSlight ? [0, 0.42, 1] : [0, 0.49, 0.5, 1];
     const dominant = sampleValues.map((value) => layers.filter((layer) => authoredOpacityFor(proposed, layer, { ...neutralMotionState, mouthOpen: value }) > 0.5).map((layer) => layer.mouthVariant ?? "closed"));
     checks.push({ id: "mouth-assets", label: "闭合与张开嘴型素材完整", passed: assets.length === 0 && variants.has("closed") && variants.has("open") && proposed.runtime.features.mouthMotion, details: { missingAssetCount: assets.length, variants: [...variants].join(",") } });
     checks.push({
       id: "mouth-composite",
-      label: hasSlight ? "嘴型参数会依次切换三态素材" : "嘴型参数会直接切换闭口与张口素材",
-      passed: hasSlight
+      label: articulated ? "闭口与口腔拆件连续过渡" : hasSlight ? "嘴型参数会依次切换三态素材" : "嘴型参数会直接切换闭口与张口素材",
+      passed: articulated ? dominant[0]!.join() === "closed" && dominant.slice(1).every(values => values.includes("open") && !values.includes("closed")) : hasSlight
         ? dominant[0]!.includes("closed") && dominant[1]!.includes("slight") && dominant[2]!.includes("open")
         : dominant[0]!.includes("closed") && dominant[1]!.includes("closed") && dominant[2]!.includes("open") && dominant[3]!.includes("open"),
       details: hasSlight
@@ -556,8 +557,11 @@ function operationId(operation: AuthoringOperation): string {
   if (operation.op === "upsert-physics") return operation.physics.id;
   if (operation.op === "upsert-deformer") return operation.deformer.id;
   if (operation.op === "upsert-behavior") return operation.behavior.id;
-  if (operation.op === "set-layer-deformer" || operation.op === "set-layer-head-pose") return operation.layerId;
+  if (operation.op === "set-rigid-regions" || operation.op === "set-layer-deformer" || operation.op === "set-layer-head-pose" || operation.op === "set-flexible-parts" || operation.op === "set-hair-gravity") return operation.layerId;
   if (operation.op === "move-layer") return operation.layerId;
+  if (operation.op === "set-capture-rig") return "captureRig";
+  if (operation.op === "set-skirt-physics") return "skirtPhysics";
+  if (operation.op === "set-part-physics") return "partPhysics";
   return operation.id;
 }
 

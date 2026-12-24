@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import sharp from "sharp";
 import { neutralMotionState } from "./deform.js";
+import { CalmMotionController } from "./calm-motion.js";
 import { ModelPhysicsController } from "./model.js";
 import { loadProjectTextureSources, renderProjectPoseWithSources } from "./offline-render.js";
 import type { AuthoringPreview, MotionState, PuppetLoomProject, Rect } from "./types.js";
@@ -142,7 +143,7 @@ export async function renderAgentMotionSheet(manifestPath: string, outputPath = 
   return outputPath;
 }
 
-function motionState(frame: number, total: number): MotionState {
+function motionInput(frame: number, total: number) {
   const phase = frame / total * Math.PI * 2;
   const horizontal = Math.sin(phase);
   const vertical = Math.sin(phase * 2) * 0.45;
@@ -150,7 +151,6 @@ function motionState(frame: number, total: number): MotionState {
   const blink = blinkPhase === 1 ? 0.5 : blinkPhase === 2 ? 1 : blinkPhase === 3 ? 0.5 : 0;
   const mouthOpen = (Math.sin(phase - Math.PI * 0.5) + 1) * 0.5;
   return {
-    ...neutralMotionState,
     headYaw: horizontal * 0.82,
     headPitch: vertical,
     headRoll: horizontal * 0.18,
@@ -160,15 +160,6 @@ function motionState(frame: number, total: number): MotionState {
     gazeX: horizontal * 0.72,
     gazeY: vertical * 0.55,
     breath: Math.sin(phase) * 0.7,
-    hairX: -horizontal * 0.024,
-    backHairX: -horizontal * 0.038,
-    ahogeX: -horizontal * 0.045,
-    headwearX: -horizontal * 0.018,
-    earY: -Math.abs(horizontal) * 0.018,
-    clothX: -horizontal * 0.02,
-    tailX: -horizontal * 0.07,
-    tailY: -vertical * 0.045,
-    accessoryX: -horizontal * 0.05,
     blink,
     mouthOpen
   };
@@ -211,25 +202,36 @@ export async function renderAgentFocusEvidence(
 
   const motionDirectory = join(outputDirectory, "focus-motion");
   await mkdir(motionDirectory, { recursive: true });
-  const beforePhysics = new ModelPhysicsController(before);
-  const afterPhysics = new ModelPhysicsController(after);
+  const beforeController = new CalmMotionController(before);
+  const afterController = new CalmMotionController(after);
+  const drive=(controller:CalmMotionController,tick:number)=>{
+    const time=tick/60, nowMs=time*1000;
+    const motion=motionInput(Math.floor(tick/5),frameCount);
+    return controller.sampleForRender(time,{primaryMotion:false,nowMs,runtimeControl:{
+      version:1,viewerId:1,capturedAtMs:nowMs,sources:[{id:"review",priority:1,blend:1,updatedAtMs:nowMs,motion}]
+    }});
+  };
   const frameCount = 16;
-  const frames: Array<{ index: number; path: string; timeSeconds: number }> = [];
+  // Keep individual snapshots. The player reuses chain buffers on the next tick.
+  const frames: Array<{ index: number; path: string; timeSeconds: number; before:MotionState;after:MotionState }> = [];
   for (let index = 0; index < frameCount; index += 1) {
     const timeSeconds = index / 12;
-    const base = { ...motionState(index, frameCount), timeSeconds };
-    const beforeState = beforePhysics.sample(base, timeSeconds);
-    const afterState = afterPhysics.sample(base, timeSeconds);
+    for(let tick=Math.max(0,index*5-4);tick<index*5;tick++){
+      drive(beforeController,tick);
+      drive(afterController,tick);
+    }
+    const beforeState = drive(beforeController,index*5);
+    const afterState = drive(afterController,index*5);
     const [beforeImage, afterImage] = await Promise.all([
       renderFocus(before, beforeSources, beforeState, region, background),
       renderFocus(after, afterSources, afterState, region, background)
     ]);
     const framePath = join(motionDirectory, `frame-${String(index).padStart(3, "0")}.png`);
     await writeFile(framePath, await pairPanel(beforeImage, afterImage, `连续运动 · ${(timeSeconds).toFixed(2)}s`));
-    frames.push({ index, path: framePath, timeSeconds: rounded(timeSeconds) });
+    frames.push({ index, path: framePath, timeSeconds: rounded(timeSeconds), before:structuredClone(beforeState),after:structuredClone(afterState) });
   }
   const manifestPath = join(outputDirectory, "focus-motion.json");
-  const manifest = Buffer.from(`${JSON.stringify({ version: 1, delayMilliseconds: 83, loop: true, region, frames }, null, 2)}\n`);
+  const manifest = Buffer.from(`${JSON.stringify({ version: 1, controller: "CalmMotionController", simulationFps: 60, delayMilliseconds: 83, loop: true, region, frames }, null, 2)}\n`);
   await writeFile(manifestPath, manifest);
   const motionSheet = await renderAgentMotionSheet(manifestPath, join(outputDirectory, "focus-motion-sheet.png"));
   const [sheetBuffer, motionSheetBuffer] = await Promise.all([readFile(sheet), readFile(motionSheet)]);

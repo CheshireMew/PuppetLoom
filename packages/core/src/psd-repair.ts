@@ -377,14 +377,21 @@ async function encodeRawPng(pixels: PixelBuffer): Promise<Buffer> {
 }
 
 async function neutralPng(imported: ImportedPsd): Promise<Buffer> {
-  if (imported.composite) return encodeRawPng(imported.composite);
-  const composites = await Promise.all(imported.layers.slice().sort((a, b) => a.order - b.order).map(async (layer) => ({
-    input: await encodeRawPng(layer.pixels),
-    left: Math.round(layer.bounds.x),
-    top: Math.round(layer.bounds.y),
-    blend: "over" as const,
-    opacity: layer.opacity
-  })));
+  // A PSD embedded preview may be stale. Recompose the same visible pixels that will be imported.
+  const composites: sharp.OverlayOptions[] = [];
+  for (const layer of imported.layers.slice().sort((a,b) => a.order-b.order)) {
+    const left = Math.max(0, layer.bounds.x), top = Math.max(0, layer.bounds.y);
+    const width = Math.min(imported.canvas.width, layer.bounds.x + layer.pixels.width)-left;
+    const height = Math.min(imported.canvas.height, layer.bounds.y + layer.pixels.height)-top;
+    if (width<=0 || height<=0) continue;
+    const p = layer.pixels;
+    const data = Buffer.from(p.data);
+    if (layer.opacity !== 1) for (let a=3; a<data.length; a+=4) data[a] = Math.round(data[a]!*layer.opacity);
+    const input = await sharp(data, {raw:{width:p.width,height:p.height,channels:4}})
+      .extract({left:left-layer.bounds.x,top:top-layer.bounds.y,width,height}).png().toBuffer();
+    const blend = layer.blendMode.toLowerCase();
+    composites.push({input, left, top, blend: blend==="multiply" || blend==="screen" || blend==="darken" || blend==="lighten" || blend==="add" ? blend : "over"});
+  }
   return sharp({ create: { width: imported.canvas.width, height: imported.canvas.height, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).composite(composites).png().toBuffer();
 }
 
@@ -530,10 +537,10 @@ function flattenRawLayers(children: Layer[] | undefined, output: Layer[] = []): 
   return output;
 }
 
-export async function reviewPhotoshopPsdRepair(options: { output: string; workDirectory: string; recipe: ResolvedPhotoshopPsdRepairRecipe }): Promise<PsdRepairReview> {
+export async function reviewPhotoshopPsdRepair(options: { output: string; workDirectory: string; recipe: ResolvedPhotoshopPsdRepairRecipe; imported?: ImportedPsd }): Promise<PsdRepairReview> {
   const output = resolve(options.output);
   const workDirectory = resolve(options.workDirectory);
-  const imported = await importPsd(output, { alphaCleanup: "preserve-all" });
+  const imported = options.imported ?? await importPsd(output, { alphaCleanup: "preserve-all" });
   const inspection = inspectionFromImported(imported);
   const rawPsd = readPsd(await readFile(output), { skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true, skipLinkedFilesData: true, logMissingFeatures: false });
   const rawLayers = flattenRawLayers(rawPsd.children);
@@ -606,12 +613,12 @@ export async function reviewPhotoshopPsdRepair(options: { output: string; workDi
 }
 
 /** Generates the same structural and visual evidence for a decomposition candidate without requiring a repair recipe. */
-export async function reviewLayeredPsd(options: { input: string; reference?: string; outputDirectory: string }): Promise<LayeredPsdReview> {
+export async function reviewLayeredPsd(options: { input: string; reference?: string; outputDirectory: string; imported?: ImportedPsd }): Promise<LayeredPsdReview> {
   const input = resolve(options.input);
   const outputDirectory = resolve(options.outputDirectory);
-  const imported = await importPsd(input, { alphaCleanup: "preserve-all" });
+  const imported = options.imported ?? await importPsd(input, { alphaCleanup: "preserve-all" });
   const review = await reviewPhotoshopPsdRepair({
-    output: input,
+    output: input, imported,
     workDirectory: outputDirectory,
     recipe: {
       version: 1,

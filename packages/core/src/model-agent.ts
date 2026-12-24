@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { modelAgentCapabilities, modelAgentPartDefinitions, requestedModelAgentParts, type ModelAgentCheck, type ModelAgentPart, type ModelAgentRepair } from "./agent.js";
 import { parseModelAgentSpecification, type ModelAgentPartSpecification, type ModelAgentSpecification, type PrimaryPartSpecification, type SecondaryPartSpecification } from "./agent-spec.js";
+import { applyAuthoringOperations } from "./authoring.js";
 import { applyCalibrationOverrides } from "./calibration.js";
 import { renderAgentFocusEvidence, type AgentFocusEvidence } from "./agent-evidence.js";
 import { PuppetLoomError } from "./errors.js";
@@ -113,6 +114,18 @@ function completePhysicsRelease(project: PuppetLoomProject, layerId: string, ove
   return Boolean(layer && release && Object.keys(release).length === layer.mesh.points.length);
 }
 
+function materializeAnatomy(project: PuppetLoomProject, source: NonNullable<ModelAgentSpecification["anatomy"]>) {
+  const overrides = clone(source);
+  const operations = Object.entries(overrides.layers ?? {}).flatMap(([layerId, layer]) =>
+    layer.flexibleParts ? [{op:"set-flexible-parts" as const,layerId,parts:layer.flexibleParts}] : []);
+  if (operations.length) {
+    const base = clone(overrides);
+    for (const layer of Object.values(base.layers ?? {})) delete layer.flexibleParts;
+    overrides.model = applyAuthoringOperations(applyCalibrationOverrides(project, base), operations).model;
+  }
+  return overrides;
+}
+
 function anatomyCoverageBlockers(project: PuppetLoomProject, specification: ModelAgentSpecification): string[] {
   const anatomy = specification.anatomy;
   if (!anatomy) return [];
@@ -139,6 +152,7 @@ function anatomyCoverageBlockers(project: PuppetLoomProject, specification: Mode
     if (part.part === "frontHair" || part.part === "backHair") {
       for (const [id, override] of overrides) {
         const layer = project.layers.find((candidate) => candidate.id === id);
+        if (override?.flexibleParts?.length === 1 && !override.flexibleParts[0]!.radiusPixels) continue;
         const completeStrands = Boolean(layer && override?.hairStrands?.length && override.hairStrands.every((strand) => strand.weights.length === layer.mesh.points.length && strand.release.length === layer.mesh.points.length));
         if (!override?.pivot) blockers.push(`${labelFor(part.part)}图层 ${id} 缺少实际根部轴心。`);
         if (!completeStrands && !completePhysicsRelease(project, id, override)) blockers.push(`${labelFor(part.part)}图层 ${id} 缺少覆盖全部网格顶点的发束或释放权重。`);
@@ -146,8 +160,9 @@ function anatomyCoverageBlockers(project: PuppetLoomProject, specification: Mode
     }
     if (part.part === "ears" || part.part === "headwear" || part.part === "topCloth") {
       for (const [id, override] of overrides) {
-        if (!override?.pivot) blockers.push(`${labelFor(part.part)}图层 ${id} 缺少实际连接轴心。`);
-        if (!completePhysicsRelease(project, id, override)) blockers.push(`${labelFor(part.part)}图层 ${id} 缺少覆盖全部网格顶点的固定/释放权重。`);
+        const fullAxis = override?.flexibleParts?.length === 1 && !override.flexibleParts[0]!.radiusPixels;
+        if (!fullAxis && !override?.pivot) blockers.push(`${labelFor(part.part)}图层 ${id} 缺少实际连接轴心。`);
+        if (!fullAxis && !completePhysicsRelease(project, id, override)) blockers.push(`${labelFor(part.part)}图层 ${id} 缺少覆盖全部网格顶点的固定/释放权重。`);
         if (part.part === "headwear" && override?.headwearPerspective === undefined) blockers.push(`头饰图层 ${id} 必须明确选择 crown 或 null，不能再按外形猜测。`);
       }
     }
@@ -257,7 +272,7 @@ export async function planModelAgent(projectDirectory: string, options: ModelAge
   let planningProject = project;
   if (specification?.anatomy) {
     try {
-      planningProject = applyCalibrationOverrides(project, specification.anatomy);
+      planningProject = applyCalibrationOverrides(project, materializeAnatomy(project, specification.anatomy));
     } catch (error) {
       anatomyBlockers.push(`角色专属 anatomy 无法应用：${error instanceof Error ? error.message : String(error)}`);
     }
@@ -368,12 +383,13 @@ export async function runModelAgent(projectDirectory: string, options: ModelAgen
   let anatomyRevision: number | undefined;
   if (initial.specification?.anatomy) {
     const current = await loadProject(root);
-    const authored = applyCalibrationOverrides(current, initial.specification.anatomy);
+    const overrides = materializeAnatomy(current, initial.specification.anatomy);
+    const authored = applyCalibrationOverrides(current, overrides);
     if (JSON.stringify(authored) !== JSON.stringify(current)) {
       const anatomy = await saveCalibrationPatch(root, {
         baseRevision: revision,
         label: `Agent · 角色专属结构 · ${initial.specification.goal}`,
-        overrides: clone(initial.specification.anatomy)
+        overrides
       });
       revision = anatomy.calibration.revision;
       anatomyRevision = revision;

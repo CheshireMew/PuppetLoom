@@ -6,6 +6,35 @@ function smoothstep01(value: number): number {
   return t * t * (3 - 2 * t);
 }
 
+type Seam = {top:LayerBinding;skirt:LayerBinding;left:number;right:number;y:number;band:number};
+const contacts=new WeakMap<LayerBinding[],Seam[]>();
+/** Use the same canvas-space waist for front/back pieces. Exclude remote
+ * collars and sleeves even when the PSD calls them upper garments. */
+export function waistSeams(layers:LayerBinding[]) {
+  const cached=contacts.get(layers);
+  if(cached)return cached;
+  const seams:Seam[]=[];
+  for(const top of layers.filter(l=>l.role==="topWear"&&l.visible!==false))
+    for(const skirt of layers.filter(l=>l.role==="bottomWear"&&l.visible!==false)) {
+      const a=top.bounds,b=skirt.bounds;
+      const left=Math.max(a.x,b.x),right=Math.min(a.x+a.width,b.x+b.width);
+      const band=Math.min(a.height,b.height)*.16;
+      if(right<=left || !band || a.y>b.y+band || a.y+a.height<b.y-band)continue;
+      seams.push({top,skirt,left,right,y:b.y,band});
+    }
+  contacts.set(layers,seams);
+  return seams;
+}
+
+export function waistInfluence(seams:Seam[],layer:LayerBinding,p:Point){
+  let weight=0;
+  for(const s of seams)if(s.top.id===layer.id||s.skirt.id===layer.id) {
+    const d=Math.hypot(Math.max(0,s.left-p.x,p.x-s.right),p.y-s.y);
+    weight=Math.max(weight,1-smoothstep01((d/s.band-.4)/.8));
+  }
+  return weight;
+}
+
 function verticalPosition(layer: LayerBinding, point: Point): number {
   return clamp((point.y - layer.bounds.y) / Math.max(1e-6, layer.bounds.height), 0, 1);
 }

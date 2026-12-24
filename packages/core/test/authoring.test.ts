@@ -1,7 +1,14 @@
+import { placeArm } from "../src/capture-arm.js";
+import { captureDrawPasses } from "../src/capture-rig.js";
+import { CalmMotionController } from "../src/calm-motion.js";
+import { deformedPointsForPreview } from "../src/deform.js";
 import { describe, expect, it } from "vitest";
 import { applyAuthoringOperations, authoringLayerOverrides, buildAuthoringAudit } from "../src/authoring.js";
 import { applyCalibrationOverrides, mergeCalibrationOverrides } from "../src/calibration.js";
-import { createDefaultAuthoringModel, sampleBindingKeyform, evaluateLayerAuthoring } from "../src/model.js";
+import { meshPointAtUv } from "../src/mesh.js";
+import { fitReference,fitReferenceSet } from "../src/reference-fit.js";
+import { safeBendScale } from "../src/bend-limit.js";
+import { ModelPhysicsController, createDefaultAuthoringModel, sampleBindingKeyform, evaluateLayerAuthoring } from "../src/model.js";
 import { deformedPoints, neutralMotionState } from "../src/deform.js";
 import type { GeometryEditOperation, LayerBinding, PuppetLoomProject } from "../src/types.js";
 
@@ -30,6 +37,204 @@ function fixture(): PuppetLoomProject {
 }
 
 describe("authoring operations", () => {
+  it("keeps capture separate from actions, previews, and explicit parameters", () => {
+    const p=fixture();
+    p.canvas.width=200;
+    const chain = {side:"Left" as const,kind:"arm" as const,root:{x:0,y:0},hinge:{x:0,y:.5},end:{x:0,y:1},
+      layers:["face"],tips:[],covers:[],limits:[90,90,45] as [number,number,number],sleeve:0};
+    const id=p.model.parameters[0]!.id;
+    const rig={chains:[chain],travel:{x:.1,y:.1},hems:[],
+      responses:[{input:"shoulderLeft" as const,parameter:id,follow:.5,drag:.5,frequency:3,damping:.8}]};
+    const bind=()=>applyAuthoringOperations(p,[{op:"set-capture-rig",rig}]);
+    const project=bind();
+    const ctrl=new CalmMotionController(project);
+    const pose=(t:number,shoulderLeft:number,override=false)=>ctrl.sampleForRender(t,{primaryMotion:false,runtimeControl:{
+      version:1,viewerId:1,capturedAtMs:t*1000,sources:[{id:"camera",updatedAtMs:t*1000,priority:55,blend:1,
+        motion:{shoulderLeft},...(override?{parameters:{[id]:.3}}:{})}]}});
+    const raised=pose(0,1);
+    expect(raised.parameters![id]).toBeLessThan(0);
+    const layer=project.layers[0]!;
+    const result=deformedPoints(project,layer,raised);
+    expect(result[2]!.x).toBeCloseTo(.5);
+    expect(result[2]!.y).toBeCloseTo(0);
+    expect(deformedPointsForPreview(project,layer,raised)).toEqual(result);
+    expect(deformedPoints(project,layer,pose(.02,0))).toEqual(layer.mesh.points);
+    expect(pose(.04,.7,true).parameters![id]).toBe(.3);
+    ctrl.reset();
+    expect(ctrl.sample(0).capture).toBeUndefined();
+    expect(p.model.captureRig).toBeUndefined();
+    chain.layers=["absent"];
+    expect(bind).toThrow();
+  });
+  it("keeps palms rigid and the forearm facing up when a projected elbow changes sign",()=>{
+    const p=fixture();
+    p.canvas.width=200;
+    const drawing=(layer:string)=>({layer,start:{x:.5,y:.9},end:{x:.5,y:.1}});
+    const chain={kind:"arm" as const,side:"Left" as const,layers:["face"],tips:[],covers:[],sleeve:1,
+      root:{x:.5,y:.2},hinge:{x:.5,y:.4},end:{x:.5,y:.6},limits:[130,100,38] as [number,number,number],
+      drawings:{upper:drawing("upper"),forearm:drawing("sleeve"),palm:drawing("palm"),relaxed:drawing("rest"),mirror:false}};
+    const motion={forearmLeftX:.02,forearmLeftY:-.99,shoulderLeft:0,elbowLeft:1};
+    const first=placeArm(p.canvas,chain,motion,undefined,1/30);
+    const folded=placeArm(p.canvas,chain,{...motion,elbowLeft:-1,forearmLeftX:-.02},first,1/30);
+    expect(folded.palm).toBe(true);
+    expect(Math.abs(folded.lower-first.lower)).toBeLessThan(.05);
+    const old=placeArm(p.canvas,chain,{shoulderLeft:-.08,elbowLeft:-.4,handLeftX:.2,handLeftY:.1,
+      handRightX:-.2,handRightY:.1},undefined,1/30);
+    expect(Math.cos(old.lower)).toBeLessThan(-.8);
+    p.model.captureRig={chains:[chain],travel:{x:0,y:0},hems:[],responses:[]};
+    const entries=["face","upper","sleeve","palm","rest"].map(id=>({layer:{...p.layers[0]!,id}}));
+    const passes=captureDrawPasses(p,{...neutralMotionState,capture:{joints:{},lag:{},arms:{Left:folded}}},entries,l=>l.mesh.points,()=>1);
+    const posed=passes.filter(pass=>pass.points);
+    expect(posed.map(p=>p.entry.layer.id)).toEqual(["upper","palm","sleeve"]);
+    const [a,b,d]=posed[1]!.points;
+    expect(Math.hypot((b!.x-a!.x)*200,(b!.y-a!.y)*100)).toBeCloseTo(200);
+    expect(Math.hypot((d!.x-a!.x)*200,(d!.y-a!.y)*100)).toBeCloseTo(100);
+  });
+  it("draws every arm triangle once across the two sides of a cuff",()=>{
+    const p=fixture(), arm=p.layers[0]!;
+    const lace={...arm,id:"lace",order:3};
+    arm.mesh.points.push({x:.5,y:.5});
+    arm.mesh.triangles=[0,1,4, 1,3,4, 1,3,2];
+    const rig={chains:[{side:"Left" as const,kind:"arm" as const,root:{x:0,y:0},hinge:{x:0,y:.5},end:{x:0,y:1},
+      layers:[arm.id],tips:[],covers:[lace.id],limits:[90,90,30] as [number,number,number],sleeve:1,frontOrder:2}],
+      travel:{x:0,y:0},hems:[],responses:[]};
+    p.model.captureRig=rig;
+    const draw=captureDrawPasses(p,{...neutralMotionState,capture:{joints:{shoulderLeft:.6},lag:{}}},[{layer:arm},{layer:lace}]);
+    expect(draw.map(d=>d.entry.layer.id)).toEqual([arm.id,arm.id,lace.id,arm.id]);
+    expect(draw.flatMap(d=>d.ranges??[])).toEqual([{start:0,count:3},{start:3,count:3},{start:6,count:3}]);
+  });
+  it("locks planted shoe contacts independently of knee and hip motion",()=>{
+    const p=fixture();
+    const rig={chains:[{side:"Right" as const,kind:"leg" as const,root:{x:0,y:0},hinge:{x:0,y:.5},end:{x:0,y:1},
+      layers:["face"],tips:[],covers:[],limits:[45,76,25] as [number,number,number],sleeve:0}],
+      travel:{x:.1,y:.12},responses:[],hems:[]};
+    const project=applyAuthoringOperations(p,[{op:"set-capture-rig",rig}]);
+    const pose={...neutralMotionState,capture:{lag:{},joints:{hipRight:.4,kneeRight:-.68,footShiftRight:0,footLiftRight:0,pelvisDrop:.8,pelvisX:.45}}};
+    const ankle=deformedPoints(project,project.layers[0]!,pose)[2]!;
+    expect(ankle.x).toBeCloseTo(0,5);
+    expect(ankle.y).toBeCloseTo(1,5);
+  });
+  it("holds gravity after a stop and restores the original hair when strength is zero", () => {
+    const p=fixture(), layer=p.layers[0]!;
+    layer.role="backHair"; layer.weights.head=1; layer.pivot={x:0,y:0};
+    p.runtime.features.hairPhysics=true; p.runtime.envelope.headRollDegrees=15;
+    const setup=(strength:number)=>applyAuthoringOperations(p,[{op:"set-hair-gravity",layerId:"face",strength}]);
+    const original=setup(0), weighted=setup(0.85), pose={...neutralMotionState,headRoll:1};
+    const run=(project:PuppetLoomProject,state=pose)=>deformedPoints(project,project.layers[0]!,state);
+    expect(run(weighted,neutralMotionState)).toEqual(run(original,neutralMotionState));
+    expect(run(weighted)[0]).toEqual(run(original)[0]);
+    expect(run(weighted)[2]!.x).toBeGreaterThan(run(original)[2]!.x+0.02);
+    expect(run(weighted,{...pose,timeSeconds:30})).toEqual(run(weighted));
+    expect(run(original)).toEqual(run(p));
+  });
+  it("binds arbitrary axes with reversible independent springs and pixel-correct hinge rotation",()=>{
+    const p=fixture(); p.canvas.width=200;
+    const part={id:"ribbon",driver:"head-yaw" as const,root:{x:0,y:0},tip:{x:1,y:0},mode:"hinge" as const,
+      hold:0.1,response:10,damping:0.76,inertiaDegrees:16,maxDegrees:22,gravity:0};
+    const authored=applyAuthoringOperations(p,[{op:"set-flexible-parts",layerId:"face",parts:[part]}]);
+    const restored=applyCalibrationOverrides(p,{model:authored.model,layers:authoringLayerOverrides(p,authored)});
+    const ctrl=new ModelPhysicsController(restored), state={...neutralMotionState,headYaw:1};
+    const run=(sample:typeof state)=>deformedPoints(restored,restored.layers[0]!,sample);
+    const early=run(ctrl.sample(state,0));
+    expect(early[0]).toEqual({x:0,y:0});
+    expect(early[1]!.y).toBeLessThan(-0.2);
+    expect(Math.hypot(early[1]!.x*200,early[1]!.y*100)).toBeCloseTo(200,8);
+    for (let t=1;t<180;t++) ctrl.sample(state,t/60);
+    expect(run(ctrl.sample(state,3))[1]!.y).toBeCloseTo(run(state)[1]!.y,6);
+    const clean=applyAuthoringOperations(restored,[{op:"set-flexible-parts",layerId:"face",parts:[]}]);
+    expect(clean.model).toEqual(p.model);
+    const up={...part,root:{x:0,y:1},tip:{x:0,y:0},mode:"bend" as const};
+    const bend=applyAuthoringOperations(p,[{op:"set-flexible-parts",layerId:"face",parts:[up]}]);
+    const pts=deformedPoints(bend,bend.layers[0]!,new ModelPhysicsController(bend).sample(state,0));
+    expect(pts[2]).toEqual({x:0,y:1});
+    expect(Math.abs(pts[0]!.x)).toBeGreaterThan(0.01);
+    expect(()=>applyAuthoringOperations(p,[{op:"set-flexible-parts",layerId:"face",parts:[part,up]}])).toThrow();
+  });
+  it("integrates a bent tail along its painted centreline and protects the root",()=>{
+    const p=fixture();
+    const part={id:"tail",mode:"bend" as const,driver:"body-sway" as const,root:{x:0,y:0},tip:{x:1,y:1},
+      path:[{x:0,y:1}],hold:0,response:8,damping:.7,inertiaDegrees:10,maxDegrees:20,gravity:0};
+    const project=applyAuthoringOperations(p,[{op:"set-flexible-parts",layerId:"face",parts:[part]}]);
+    const state={...neutralMotionState,parameters:{"param-body-sway":-1,"param-flex-tail":0}};
+    const pts=deformedPoints(project,project.layers[0]!,state);
+    const theta=Math.PI/36;
+    expect(pts[0]).toEqual({x:0,y:0});
+    expect(pts[2]!.x).toBeCloseTo((Math.cos(theta)-1)/theta,7);
+    expect(pts[2]!.y).toBeCloseTo(Math.sin(theta)/theta,7);
+    expect(pts[3]!.y-pts[2]!.y).toBeCloseTo((Math.cos(theta)-Math.cos(2*theta))/theta,7);
+    expect(()=>applyAuthoringOperations(p,[{op:"set-flexible-parts",layerId:"face",parts:[{...part,path:[part.tip]}]}])).toThrow();
+  });
+
+  it("preserves off-vertex and overlapping roots regardless of authoring order",()=>{
+    const p=fixture();
+    const part={driver:"head-yaw" as const,mode:"bend" as const,hold:0,response:8,damping:0.7,
+      inertiaDegrees:18,maxDegrees:32,gravity:0.5,radiusPixels:110};
+    const a={...part,id:"a",root:{x:0.1,y:0.2},tip:{x:1,y:1}};
+    const b={...part,id:"b",root:{x:0.5,y:0.1},tip:{x:0,y:1}};
+    function run(parts:typeof a[]) {
+      const rig=applyAuthoringOperations(p,[{op:"set-flexible-parts",layerId:"face",parts}]);
+      const state=new ModelPhysicsController(rig).sample({...neutralMotionState,headYaw:1},0);
+      return deformedPoints(rig,rig.layers[0]!,state);
+    }
+    const points=run([a,b]),reverse=run([b,a]);
+    for (const {root} of [a,b]) {
+      const projected=meshPointAtUv({...p.layers[0]!.mesh,points},root);
+      expect(projected.x).toBeCloseTo(root.x,9);
+      expect(projected.y).toBeCloseTo(root.y,9);
+    }
+    expect(points[3]!.x).not.toBeCloseTo(1,3);
+    for (const [i,q] of points.entries()) {
+      expect(q.x).toBeCloseTo(reverse[i]!.x,9);
+      expect(q.y).toBeCloseTo(reverse[i]!.y,9);
+    }
+  });
+  it("limits an interior fold even when both endpoints retain winding",()=>{
+    const a=fixture().layers[0]!.mesh.points;
+    const limit=safeBendScale(a,a.map(p=>({x:1-p.x,y:1-p.y})),[0,1,2]);
+    expect(limit.triangle).toBe(0);
+    expect(limit.scale).toBeCloseTo((1-Math.sqrt(0.1))/2,7);
+  });
+  it("fits registered layers together without sharing their neutral offsets or training on held out observations",()=>{
+    const p=fixture();
+    p.layers.push({...structuredClone(p.layers[0]!),id:"nose",role:"nose"});
+    const layers=["face","nose"].map((layerId,i)=>({layerId,
+      landmarks:[{id:"corner",joint:"bridge",uv:{x:0,y:0}}],
+      samples:[0,.5,1].map(pitch=>({yaw:0,pitch,holdout:pitch===.5,
+        points:{corner:{x:50+i*5,y:32+i*9+(pitch===.5?3:pitch*(5+i*2))}}}))}));
+    const input={baseRevision:0,mode:"pitch",radiusPixels:70,layers};
+    const {patch,report}=fitReferenceSet(p,input);
+    expect(report.status).toBe("awaiting-visual-review");
+    expect(patch.operations).toHaveLength(2);
+    expect(report).toMatchObject({maxJointDriftPixels:0,worstDisagreement:1});
+    const candidate=applyAuthoringOperations(p,patch.operations);
+    for(const l of candidate.layers)
+      expect(deformedPoints(candidate,l,{...neutralMotionState,headPitch:1})[0]!.y).toBeCloseTo(.06);
+    layers[0]!.samples[1]!.holdout=false;
+    expect(()=>fitReferenceSet(p,input)).toThrow(/留出/);
+  });
+
+  it("learns pitch residuals, preserves authored yaw and measures withheld poses independently",()=>{
+    const p=applyAuthoringOperations(fixture(),[{op:"upsert-binding",binding:{id:"head",target:{kind:"layer",id:"face"},
+      parameterIds:["param-head-pitch","param-head-yaw"],keyforms:[0,1].flatMap(yaw=>[0,1].map(pitch=>({
+        values:[pitch,yaw] as [number,number],meshPointDeltas:{"0":{x:0.1*yaw,y:0}}})))}}]);
+    const input={layerId:"face",baseRevision:0,mode:"pitch",radiusPixels:70,
+      landmarks:[{id:"nose",uv:{x:0,y:0}},{id:"pin",uv:{x:1,y:1},fixed:true}],
+      samples:[0,1].flatMap(yaw=>[0,0.5,1].map(pitch=>({yaw,pitch,holdout:pitch===0.5,points:{nose:{x:50+15*yaw,y:30+pitch*5}}})))};
+    const {patch,report}=fitReference(p,input);
+    expect(report.status).toBe("awaiting-visual-review");
+    expect(report.holdout!.proposal.rmsPixels).toBeCloseTo(0,6);
+    const next=applyAuthoringOperations(p,patch.operations);
+    expect(next.model.bindings).toHaveLength(1);
+    const points=deformedPoints(next,next.layers[0]!,{...neutralMotionState,headYaw:1});
+    expect(points[0]!.x).toBeCloseTo(0.1,9);
+    expect(points[0]!.y).toBe(0);
+    expect(fitReference(p,{...input,mode:"joint"}).report.training!.proposal.rmsPixels).toBeCloseTo(0,6);
+    expect(()=>fitReference(p,{...input,samples:input.samples.slice(1)})).toThrow();
+    const more=input.samples.flatMap(s=>s.holdout?[0.1,0.2,0.3,0.4,0.5].map(pitch=>({...s,pitch,points:{nose:{...s.points.nose,y:30+pitch*5}}})):[s]);
+    const large=fitReference(p,{...input,samples:more});
+    expect(large.patch.previews).toHaveLength(12);
+    expect(large.report.rows).toHaveLength(14);
+  });
   it("transports a closed aperture through the head surface instead of adding open-eye offsets", () => {
     const project = applyAuthoringOperations(fixture(), [
       { op: "set-layer-head-pose", layerId: "face", mode: "keyforms" },
